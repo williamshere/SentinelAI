@@ -76,8 +76,8 @@ class AlertManager:
             # ("Normalized") messages always go through.
             if new_state in (AlertState.WARNING, AlertState.CRITICAL):
                 now = time.monotonic()
-                last = self._last_fired.get(metric_key, 0.0)
-                if now - last < self.debounce_seconds:
+                last = self._last_fired.get(metric_key)
+                if last is not None and now - last < self.debounce_seconds:
                     return False, new_state, None
                 self._last_fired[metric_key] = now
 

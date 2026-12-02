@@ -6,7 +6,7 @@ and automated critical alert notification callback triggers.
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 # Ensure project root is in sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -83,6 +83,33 @@ class TestAlertManager(unittest.TestCase):
         # Percentage metric gets %
         _, _, msg_ram = am.evaluate("ram_usage", 92.0, 80.0, 90.0)
         self.assertIn("%", msg_ram)
+
+    def test_first_alert_fires_soon_after_boot(self):
+        # Regression: a first WARNING/CRITICAL firing within debounce_seconds
+        # of boot was silently swallowed because "never fired" defaulted to
+        # 0.0 (i.e. "fired at boot"). Patching monotonic to a small value
+        # simulates a freshly booted machine.
+        mock_cb = MagicMock()
+        am = AlertManager(hysteresis_delta=3.0, notification_callback=mock_cb)
+        with patch("ui.alert_manager.time.monotonic", return_value=5.0):
+            changed, state, msg = am.evaluate("gpu_temp", 86.5, 75.0, 85.0)
+        self.assertTrue(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+        self.assertEqual(msg, "GPU_TEMP Critical: 86.5°C")
+        mock_cb.assert_called_once_with("gpu_temp", "GPU_TEMP Critical: 86.5°C", AlertState.CRITICAL)
+
+        # Debounce still works: recovering and re-escalating inside the
+        # window is still suppressed.
+        with patch("ui.alert_manager.time.monotonic", return_value=30.0):
+            changed2, state2, _ = am.evaluate("gpu_temp", 50.0, 75.0, 85.0)
+        self.assertTrue(changed2)
+        self.assertEqual(state2, AlertState.NORMAL)
+        with patch("ui.alert_manager.time.monotonic", return_value=40.0):
+            changed3, state3, msg3 = am.evaluate("gpu_temp", 86.5, 75.0, 85.0)
+        self.assertFalse(changed3)
+        self.assertEqual(state3, AlertState.CRITICAL)
+        self.assertIsNone(msg3)
+        mock_cb.assert_called_once()
 
 
 if __name__ == "__main__":
