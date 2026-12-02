@@ -9,6 +9,7 @@ Two complementary anti-spam layers:
      `debounce_seconds` is suppressed (the state still updates; only the
      notification is held back).
 """
+import math
 import time
 from collections.abc import Callable
 from enum import Enum
@@ -48,12 +49,16 @@ class AlertManager:
     def evaluate(
         self,
         metric_key: str,
-        current_value: float,
+        current_value: float | None,
         warn_threshold: float,
         crit_threshold: float,
     ) -> tuple[bool, AlertState, str | None]:
-        val = float(current_value if current_value is not None else 0.0)
         prev_state = self._states.get(metric_key, AlertState.NORMAL)
+        if current_value is None:
+            return False, prev_state, None
+        val = float(current_value)
+        if not math.isfinite(val):
+            return False, prev_state, None
         new_state = prev_state
         message = None
         unit = "°C" if "temp" in metric_key.lower() else "%"
