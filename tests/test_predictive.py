@@ -118,7 +118,20 @@ class TestPredictiveEngine(unittest.TestCase):
         self.assertIsNone(assessment.ssd_health_percent)
         self.assertIsNone(assessment.ssd_estimated_years_remaining)
         self.assertIn("unavailable", assessment.ssd_wear_status.lower())
-        self.assertTrue(any("SMART wear data is unavailable" in item for item in assessment.maintenance_recommendations))
+        self.assertTrue(any("lifespan estimate unavailable" in item for item in assessment.maintenance_recommendations))
+        self.assertNotIn("None years", assessment.predictive_advisory)
+
+    def test_unavailable_projection_never_formats_none_years(self):
+        self.engine.project_ssd_lifespan = MagicMock(return_value=(None, "invalid projection"))
+        assessment = self.engine.evaluate_system(
+            {"cpu": {}, "gpu": {}},
+            {"available": True, "wear_percent": 20.0, "health_percent": 80.0},
+        )
+
+        self.assertTrue(any("unavailable: invalid projection" in item for item in assessment.maintenance_recommendations))
+        self.assertIn("unavailable (invalid projection)", assessment.predictive_advisory)
+        self.assertNotIn("None years", assessment.predictive_advisory)
+        self.assertIn("unavailable", assessment.predictive_advisory.lower())
 
     def test_storage_health_sensor(self):
         sh = get_storage_health("C:")

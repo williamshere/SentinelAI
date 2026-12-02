@@ -181,6 +181,11 @@ class PredictiveEngine:
         wear_pct = sh.get("wear_percent") if storage_available else None
         ssd_health = sh.get("health_percent") if storage_available else None
         ssd_years, ssd_status = self.project_ssd_lifespan(wear_pct)
+        lifespan_text = (
+            f"~{ssd_years:.1f} years"
+            if ssd_years is not None
+            else f"unavailable ({ssd_status})"
+        )
 
         # 4. Generate Targeted Maintenance Recommendations
         recs = []
@@ -194,20 +199,24 @@ class PredictiveEngine:
         if gpu_hotspot_delta is not None and gpu_hotspot_delta > GPU_HOTSPOT_WARNING_DELTA:
             recs.append("GPU hotspot spread is elevated; compare against the GPU manufacturer's limits and monitor under load.")
 
-        if wear_pct is None:
-            recs.append("Storage SMART wear data is unavailable; lifespan cannot be estimated.")
-        elif wear_pct > 70.0:
+        if wear_pct is not None and wear_pct > 70.0:
             recs.append("Storage wear is elevated. Verify the drive's SMART reserve data and maintain a current backup.")
-        else:
+        if ssd_years is None:
+            recs.append(f"Storage lifespan estimate unavailable: {ssd_status}.")
+        elif wear_pct is not None and wear_pct <= 70.0:
             recs.append(
-                f"Rough storage lifespan estimate: {ssd_years} years, assuming "
+                f"Rough storage lifespan estimate: {lifespan_text}, assuming "
                 f"{SSD_RATED_TBW_ESTIMATE:g} TBW endurance and {SSD_DAILY_WRITE_GB_ESTIMATE:g} GB written daily."
             )
 
         # 5. Formulate Diagnostic Advisory
         if cooling_eff is None:
             advisory = "Cooling reference unavailable: measured temperature and sustained package power required. "
-            advisory += "Storage SMART wear data is unavailable." if wear_pct is None else "Storage lifespan uses generic assumptions."
+            advisory += (
+                f"Storage lifespan estimate unavailable ({ssd_status})."
+                if ssd_years is None
+                else "Storage lifespan uses generic assumptions."
+            )
         elif cooling_eff >= 90.0 and gpu_hotspot_delta is not None and gpu_hotspot_delta <= GPU_HOTSPOT_NOMINAL_DELTA + 3.0 and wear_pct is not None:
             advisory = (
                 f"Thermal readings are within generic reference ranges ({cooling_eff}% reference efficiency, "
@@ -219,12 +228,12 @@ class PredictiveEngine:
                 f"Elevated thermal resistance detected (θ = {theta:.2f}°C/W, {cooling_eff}% of the generic reference). "
                 f"Check cooling and airflow against the installed hardware's manufacturer guidance."
             )
-        elif wear_pct is None:
-            advisory = "Storage SMART wear data is unavailable; no storage lifespan estimate can be made."
+        elif ssd_years is None:
+            advisory = f"Storage lifespan estimate unavailable ({ssd_status})."
         else:
             advisory = (
                 f"Thermal readings are at {cooling_eff}% of the generic cooling reference. "
-                f"Rough storage lifespan estimate: {ssd_years} years using configurable generic assumptions."
+                f"Rough storage lifespan estimate: {lifespan_text} using configurable generic assumptions."
             )
 
         return PredictiveAssessment(

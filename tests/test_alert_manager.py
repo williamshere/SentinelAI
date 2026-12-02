@@ -74,6 +74,16 @@ class TestAlertManager(unittest.TestCase):
         self.assertEqual(state2, AlertState.NORMAL)
         self.assertEqual(msg2, "CPU Normalized: 76.0%")
 
+    def test_missing_reading_does_not_clear_existing_alert(self):
+        am = AlertManager()
+        am.evaluate("gpu_temp", 90.0, 75.0, 85.0)
+
+        changed, state, message = am.evaluate("gpu_temp", None, 75.0, 85.0)
+
+        self.assertFalse(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+        self.assertIsNone(message)
+
     def test_units_formatting_temperature_vs_percentage(self):
         am = AlertManager()
         # Temperature metric gets °C

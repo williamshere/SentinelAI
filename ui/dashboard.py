@@ -8,6 +8,7 @@ import sys
 import time
 import threading
 import copy
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -273,47 +274,59 @@ class TelemetryWorker(QThread):
         last_db_write = 0.0
         last_storage = 0.0
         storage = {"available": False}
-        while not self._stop_event.is_set():
-            now = time.monotonic()
-            def read_sensor(reader):
-                try:
-                    return reader()
-                except Exception as exc:
-                    return {"available": False, "error": str(exc)}
-            cpu = read_sensor(get_cpu_info)
-            ram = read_sensor(get_ram_info)
-            disk = read_sensor(get_disk_info)
-            gpu = read_sensor(get_gpu_info)
-            from sensors.network import get_network_info
-            from sensors.processes import get_process_info
-            net = read_sensor(get_network_info)
-            processes = read_sensor(get_process_info)
-            if now - last_storage >= 120 or not last_storage:
-                storage = read_sensor(lambda: get_storage_health(drive_letter="C:"))
-                last_storage = now
+        storage_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-health")
+        storage_future = None
+        try:
+            while not self._stop_event.is_set():
+                now = time.monotonic()
 
-            payload = {
-                "storage_health": storage,
-                "cpu": cpu,
-                "ram": ram,
-                "disk": disk,
-                "gpu": gpu,
-                "network": net,
-                "processes": processes,
-                "timestamp": datetime.now(),
-            }
-            # Stream live data to dashboard
-            self.metrics_ready.emit(payload)
+                def read_sensor(reader):
+                    try:
+                        return reader()
+                    except Exception as exc:
+                        return {"available": False, "error": str(exc)}
 
-            # Commit to SQLite periodically
-            if now - last_db_write >= self.db_interval:
-                try:
-                    self.db_manager.insert_snapshot(payload)
-                    last_db_write = now
-                except Exception:
-                    pass
+                cpu = read_sensor(get_cpu_info)
+                ram = read_sensor(get_ram_info)
+                disk = read_sensor(get_disk_info)
+                gpu = read_sensor(get_gpu_info)
+                from sensors.network import get_network_info
+                from sensors.processes import get_process_info
+                net = read_sensor(get_network_info)
+                processes = read_sensor(get_process_info)
 
-            self._stop_event.wait(self.poll_interval)
+                if storage_future is None and (now - last_storage >= 120 or not last_storage):
+                    storage_future = storage_executor.submit(get_storage_health, "C:")
+                if storage_future is not None and storage_future.done():
+                    try:
+                        storage = storage_future.result()
+                    except Exception as exc:
+                        storage = {"available": False, "error": str(exc)}
+                    storage_future = None
+                    last_storage = now
+
+                payload = {
+                    "storage_health": storage,
+                    "cpu": cpu,
+                    "ram": ram,
+                    "disk": disk,
+                    "gpu": gpu,
+                    "network": net,
+                    "processes": processes,
+                    "timestamp": datetime.now(),
+                }
+                self.metrics_ready.emit(payload)
+
+                if now - last_db_write >= self.db_interval:
+                    try:
+                        self.db_manager.insert_snapshot(payload)
+                        last_db_write = now
+                    except Exception:
+                        pass
+
+                self._stop_event.wait(self.poll_interval)
+        finally:
+            storage_executor.shutdown(wait=False, cancel_futures=True)
 
     def stop(self):
         self._stop_event.set()
@@ -2496,7 +2509,14 @@ class SentinelDashboard(QMainWindow):
                 80.0,
                 90.0,
             ))
-        if gpu_available and gpu_temp > 0:
+        gpu_sampled_at = gpu.get("sampled_monotonic")
+        gpu_sample_age = (
+            time.monotonic() - gpu_sampled_at
+            if isinstance(gpu_sampled_at, (int, float))
+            else float("inf")
+        )
+        gpu_reading_fresh = 0 <= gpu_sample_age <= UI_REFRESH_INTERVAL_MS / 1000
+        if gpu_available and gpu_temp > 0 and gpu_reading_fresh:
             evaluations.append((
                 "gpu_temp",
                 gpu_temp,
@@ -2568,8 +2588,6 @@ class SentinelDashboard(QMainWindow):
         if hasattr(self, "predictive_engine") and hasattr(self, "lbl_pred_cooling"):
             try:
                 pa = self.predictive_engine.evaluate_system(data, self._last_storage_health)
-                c_text = f"🌊 Cooling Reference Efficiency: {pa.cooling_efficiency_percent}%\nθ = {pa.cpu_thermal_resistance:.3f} °C/W • {pa.cpu_health_status}"
-                h_text = f"🔥 GPU Hotspot Spread: +{pa.gpu_hotspot_delta:.1f}°C\n{pa.gpu_contact_status}"
                 c_text = (f"Cooling reference: {pa.cooling_efficiency_percent}%\nθ = {pa.cpu_thermal_resistance:.3f} °C/W • {pa.cpu_health_status}"
                           if pa.cooling_efficiency_percent is not None else "Cooling assessment unavailable\nMeasured temperature and sustained power required")
                 h_text = (f"GPU hotspot spread: +{pa.gpu_hotspot_delta:.1f}°C\n{pa.gpu_contact_status}"
