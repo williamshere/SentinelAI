@@ -32,14 +32,20 @@ def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) ->
         or str(os.environ.get("PROCESSOR_IDENTIFIER") or "").strip()
         or str(platform.processor() or "").strip()
     )
+    detected_gpu = str(gpu.get("name") or "").strip()
     gpu_model = (
-        str(gpu.get("name") or "").strip() if gpu.get("available")
+        detected_gpu
+        if gpu.get("available")
+        and detected_gpu
+        and detected_gpu.casefold() not in {"gpu", "unknown", "unknown nvidia gpu"}
         else str(profile.get("gpu") or "").strip()
     )
     storage_health = storage_health or {}
+    detected_storage = str(storage_health.get("model") or "").strip()
     storage_model = (
-        str(storage_health.get("model") or "").strip()
+        detected_storage
         if storage_health.get("available")
+        and detected_storage.casefold() not in {"windows storage device", "storage smart unavailable", "unknown"}
         else str(profile.get("storage") or "").strip()
     )
     components = [

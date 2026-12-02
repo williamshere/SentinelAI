@@ -107,6 +107,19 @@ def test_stale_telemetry_stops_even_unmonitored(app):
     assert not lab.running
     assert "stale" in lab.report["outcome"]
 
+def test_stale_gpu_reading_is_not_thermal_protection(app):
+    lab = StressLab(validate({"stress_workers": 1}))
+    metrics = sample()
+    metrics["gpu"] = {
+        "available": True,
+        "temperature": 45,
+        "sampled_monotonic": time.monotonic() - 10,
+    }
+
+    lab.update_metrics(metrics)
+
+    assert lab.temperature("gpu") is None
+
 
 def test_worker_driver_failure_never_becomes_success(app):
     lab = StressLab(validate({}))

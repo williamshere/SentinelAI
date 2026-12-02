@@ -69,6 +69,7 @@ def get_gpu_info() -> dict:
                 "power_watts": power_watts,
                 "clock_mhz": graphics_clock,
                 "available": True,
+                "sampled_monotonic": time.monotonic(),
             }
         except Exception:
             pass
@@ -94,6 +95,7 @@ def get_gpu_info() -> dict:
             "power_watts": 0.0,
             "clock_mhz": 0,
             "available": True,
+            "sampled_monotonic": time.monotonic(),
         }
         return dict(_fallback_cache)
     except Exception:
@@ -109,6 +111,7 @@ def get_gpu_info() -> dict:
         "power_watts": 0.0,
         "clock_mhz": 0,
         "available": False,
+        "sampled_monotonic": time.monotonic(),
     }
 
     return dict(_fallback_cache)

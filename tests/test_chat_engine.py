@@ -60,6 +60,14 @@ class TestChatEngine(unittest.TestCase):
         self.assertIn("96.5%", context)
         self.assertIn("Overwatch 2", context)
 
+    def test_system_context_tolerates_unavailable_predictive_values(self):
+        context = self.engine.build_system_context(
+            predictive_data={"thermal_resistance": None, "hotspot_delta": None}
+        )
+
+        self.assertIn("Cooling assessment unavailable", context)
+        self.assertIn("GPU hotspot sensor unavailable", context)
+
     def test_multi_turn_history_and_clear(self):
         self.assertEqual(len(self.engine.history), 0)
         self.engine.history.append({"role": "user", "content": "Hello"})
@@ -79,6 +87,21 @@ class TestChatEngine(unittest.TestCase):
         self.assertIn("Example CPU", context)
         self.assertIn("Example board", context)
         self.assertNotIn("RTX 5070", context)
+
+    def test_configured_models_are_used_when_detection_is_placeholder(self):
+        from ai.prompts import hardware_profile_lines
+
+        with patch(
+            "ai.prompts.HARDWARE_PROFILE",
+            {"gpu": "Configured GPU", "storage": "Configured SSD"},
+        ):
+            lines = hardware_profile_lines(
+                {"gpu": {"available": True, "name": ""}},
+                {"available": True, "model": "Windows storage device"},
+            )
+
+        self.assertIn("- GPU: Configured GPU", lines)
+        self.assertIn("- Storage: Configured SSD", lines)
 
     @patch("ai.chat_engine.is_port_open", return_value=True)
     @patch("urllib.request.urlopen")

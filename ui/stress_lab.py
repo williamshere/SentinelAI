@@ -103,6 +103,18 @@ class StressLab(QWidget):
             return None
         if kind == "gpu" and not data.get("available"):
             return None
+        if kind == "gpu":
+            sampled_at = data.get("sampled_monotonic")
+            sample_age = (
+                time.monotonic() - sampled_at
+                if isinstance(sampled_at, (int, float)) and math.isfinite(sampled_at)
+                else float("inf")
+            )
+            if (
+                sample_age < 0
+                or sample_age > self.settings["refresh_ms"] / 1000
+            ):
+                return None
         return float(value)
 
     def update_metrics(self, metrics):
