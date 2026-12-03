@@ -4,6 +4,7 @@ Refactored with flat QPushButton navigation, weighted PC Health Score,
 CPU temp/wattage monitoring, and Automated Event-Driven AI Diagnostics.
 """
 import csv
+import os
 import sys
 import time
 import threading
@@ -35,6 +36,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMessageBox,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -683,14 +685,14 @@ class SentinelDashboard(QMainWindow):
         banner_layout = QHBoxLayout(self.sensor_warning_banner)
         banner_layout.setContentsMargins(6, 4, 6, 4)
         
-        lbl_banner = QLabel("⚠️ CPU temperature is estimated or unavailable. On Windows, a running LibreHardwareMonitor instance and administrator access may provide measurements.")
-        lbl_banner.setWordWrap(True)
-        lbl_banner.setStyleSheet("color: #fbbf24; font-size: 12px; font-weight: 600;")
-        banner_layout.addWidget(lbl_banner, 1)
+        self.sensor_warning_label = QLabel("⚠️ CPU temperature is estimated or unavailable. On Windows, a running LibreHardwareMonitor instance and administrator access may provide measurements.")
+        self.sensor_warning_label.setWordWrap(True)
+        self.sensor_warning_label.setStyleSheet("color: #fbbf24; font-size: 12px; font-weight: 600;")
+        banner_layout.addWidget(self.sensor_warning_label, 1)
 
-        btn_elevate = QPushButton("⚡ Restart as Admin")
-        btn_elevate.setCursor(Qt.PointingHandCursor)
-        btn_elevate.setStyleSheet("""
+        self.btn_elevate = QPushButton("⚡ Restart as Admin")
+        self.btn_elevate.setCursor(Qt.PointingHandCursor)
+        self.btn_elevate.setStyleSheet("""
             QPushButton {
                 background-color: #78350f;
                 color: #fef08a;
@@ -706,14 +708,13 @@ class SentinelDashboard(QMainWindow):
             }
         """)
         def on_elevate_clicked():
-            try:
-                from core.utilities import relaunch_as_admin
-                if relaunch_as_admin():
-                    sys.exit(0)
-            except Exception:
-                pass
-        btn_elevate.clicked.connect(on_elevate_clicked)
-        banner_layout.addWidget(btn_elevate, 0, Qt.AlignRight)
+            from core.utilities import relaunch_as_admin
+            if relaunch_as_admin():
+                self._force_exit()
+            else:
+                QMessageBox.warning(self, "Administrator restart", "Could not restart as administrator. The UAC prompt may have been canceled.")
+        self.btn_elevate.clicked.connect(on_elevate_clicked)
+        banner_layout.addWidget(self.btn_elevate, 0, Qt.AlignRight)
         self.sensor_warning_banner.setVisible(False)
         content_layout.addWidget(self.sensor_warning_banner)
 
@@ -1771,7 +1772,11 @@ class SentinelDashboard(QMainWindow):
             self.chat_worker.start()
 
             # Restore input after the configured timeout while retaining the worker.
-            self.chat_watchdog.start(CHAT_WATCHDOG_SECONDS * 1000)
+            backend_count = 2 if request_engine.backend == "auto" else 1
+            self._chat_watchdog_seconds = max(
+                CHAT_WATCHDOG_SECONDS, request_engine.timeout_seconds * backend_count + 5
+            )
+            self.chat_watchdog.start(int(self._chat_watchdog_seconds * 1000))
         except Exception as e:
             self._chat_busy = False
             self.btn_chat_send.setEnabled(True)
@@ -1797,9 +1802,9 @@ class SentinelDashboard(QMainWindow):
         self.chat_input.setFocus()
         self._append_chat_bubble(
             "assistant",
-            f"⚠️ Local inference timed out after {CHAT_WATCHDOG_SECONDS} seconds.\n\n"
-            "• Ensure LM Studio has 'Start Server' toggled ON under the Local Server (<->) tab.\n"
-            "• Verify port 1234 is active and Gemma 2 is loaded with GPU offloading.",
+            f"⚠️ Local inference timed out after {getattr(self, '_chat_watchdog_seconds', CHAT_WATCHDOG_SECONDS):g} seconds.\n\n"
+            "• Check that the configured LM Studio or Ollama server is running.\n"
+            "• Verify that a model is available and the configured server URL is correct.",
             source="Sentinel Watchdog",
             timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
@@ -2319,6 +2324,14 @@ class SentinelDashboard(QMainWindow):
         if self.close():
             QApplication.quit()
 
+    def _update_sensor_warning(self, temp_available: bool, estimated: bool, elevated: bool):
+        self.sensor_warning_banner.setVisible(estimated or not temp_available)
+        self.btn_elevate.setVisible(os.name == "nt" and not elevated)
+        if elevated:
+            self.sensor_warning_label.setText("⚠️ CPU temperature is estimated or unavailable. Administrator access is active; start LibreHardwareMonitor to provide sensor measurements.")
+        else:
+            self.sensor_warning_label.setText("⚠️ CPU temperature is estimated or unavailable. On Windows, a running LibreHardwareMonitor instance and administrator access may provide measurements.")
+
     def changeEvent(self, event):
         """Intercept minimize event to tuck application silently into system tray."""
         if event.type() == event.Type.WindowStateChange:
@@ -2624,10 +2637,7 @@ class SentinelDashboard(QMainWindow):
 
         # Dynamic Sensor Warning Banner visibility
         if hasattr(self, "sensor_warning_banner") and self.sensor_warning_banner:
-            if is_estimated or not is_elevated:
-                self.sensor_warning_banner.setVisible(True)
-            else:
-                self.sensor_warning_banner.setVisible(False)
+            self._update_sensor_warning(temp_avail, is_estimated, is_elevated)
 
         if temp_avail and not is_estimated:
             temp_str = f" • {cpu_temp:.0f}°C"

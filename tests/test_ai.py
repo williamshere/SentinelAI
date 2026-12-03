@@ -161,6 +161,21 @@ class TestPromptBuilder(unittest.TestCase):
 class TestHardwareAnalyzer(unittest.TestCase):
 
     @patch("urllib.request.urlopen")
+    def test_lm_studio_uses_discovered_model_and_configured_timeout(self, mock_urlopen):
+        discovery = MagicMock()
+        discovery.read.return_value = json.dumps({"data": [{"id": "loaded-model"}]}).encode()
+        completion = MagicMock()
+        completion.status = 200
+        completion.read.return_value = json.dumps({"choices": [{"message": {"content": "Assessment: OK"}}]}).encode()
+        mock_urlopen.return_value.__enter__.side_effect = [discovery, completion]
+        analyzer = HardwareAnalyzer(backend="lm_studio", model="different-model", timeout_seconds=20)
+        result = analyzer.analyze(metrics={})
+        request = mock_urlopen.call_args.args[0]
+        self.assertEqual(json.loads(request.data)["model"], "loaded-model")
+        self.assertEqual(mock_urlopen.call_args.kwargs["timeout"], 20)
+        self.assertIn("LM Studio", result["source"])
+
+    @patch("urllib.request.urlopen")
     def test_ollama_inference_success(self, mock_urlopen):
         mock_response = MagicMock()
         mock_response.status = 200
@@ -199,6 +214,7 @@ class TestHardwareAnalyzer(unittest.TestCase):
         self.assertEqual(res["source"], "Sentinel Heuristic Engine (Local Fallback)")
         self.assertEqual(res["model"], "Rule-Based")
         self.assertIn("Triggered by CPU High: 85.0%", res["assessment"])
+        self.assertIn("Local AI unavailable", res["assessment"])
         self.assertIn("RECOMMENDED ACTIONS:", res["assessment"])
 
 

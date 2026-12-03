@@ -11,6 +11,7 @@ import socket
 from typing import Any
 import urllib.request
 from ai.prompts import hardware_profile_lines
+from ai.llm import inference_error, lm_studio_model, server_address
 
 try:
     from PySide6.QtCore import QThread, Signal
@@ -83,8 +84,8 @@ class ChatEngine:
     ):
         self.backend = backend.lower()
         self.api_key = (api_key or "").strip()
-        self.lm_studio_url = lm_studio_url.rstrip("/").replace("localhost", "127.0.0.1")
-        self.ollama_url = ollama_url.rstrip("/").replace("localhost", "127.0.0.1")
+        self.lm_studio_url = lm_studio_url.rstrip("/")
+        self.ollama_url = ollama_url.rstrip("/")
         self.model = model
         self.timeout_seconds = timeout_seconds
         self.history: list[dict[str, str]] = []
@@ -111,15 +112,8 @@ class ChatEngine:
 
     def get_server_status(self) -> dict[str, Any]:
         """Instant (<2ms) probe of local backend readiness."""
-        try:
-            from urllib.parse import urlparse as _urlparse
-            _p = _urlparse(self.lm_studio_url)
-            _host = _p.hostname or "127.0.0.1"
-            _port = _p.port or 1234
-            lm_online = is_port_open(_host, _port, timeout=0.15)
-        except Exception:
-            lm_online = is_port_open("127.0.0.1", 1234, timeout=0.15)
-        ollama_online = is_port_open("127.0.0.1", 11434, timeout=0.15) if not lm_online else False
+        lm_online = self.backend in ("auto", "lm_studio") and is_port_open(*server_address(self.lm_studio_url), timeout=0.15)
+        ollama_online = self.backend in ("auto", "ollama") and is_port_open(*server_address(self.ollama_url), timeout=0.15)
         return {
             "lm_studio": lm_online,
             "ollama": ollama_online,
@@ -222,22 +216,15 @@ class ChatEngine:
         If offline, INSTANTLY generates structured diagnostic response in <5ms without blocking.
         """
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        errors = []
+        if self.backend not in ("auto", "lm_studio", "ollama"):
+            errors.append("Check LLM_BACKEND in config.py; use auto, lm_studio, or ollama.")
 
-        # Instant socket check for LM Studio (port 1234)
-        if self.backend in ("auto", "lm_studio") and is_port_open("127.0.0.1", 1234, timeout=0.2):
+        if self.backend in ("auto", "lm_studio"):
             try:
-                # Fast model name probe
-                model_to_use = self.model or "google/gemma-2-9b"
-                try:
-                    probe_req = urllib.request.Request(self.lm_studio_url + "/models", headers=self._lm_headers())
-                    with urllib.request.urlopen(probe_req, timeout=1.5) as resp:  # 401 here means token missing/wrong
-                        if resp.status == 200:
-                            mdata = json.loads(resp.read().decode("utf-8"))
-                            models = mdata.get("data", []) or mdata.get("models", [])
-                            if models:
-                                model_to_use = models[0].get("id") or models[0].get("name") or model_to_use
-                except Exception:
-                    pass
+                if not is_port_open(*server_address(self.lm_studio_url), timeout=0.2):
+                    raise urllib.error.URLError("server unavailable")
+                model_to_use = lm_studio_model(self.lm_studio_url, self._lm_headers(), self.model or "google/gemma-2-9b", self.timeout_seconds)
 
                 messages = [{"role": "system", "content": system_context}]
                 for turn in self.history[-6:]:
@@ -274,22 +261,21 @@ class ChatEngine:
                                     "model": model_to_use,
                                     "timestamp": now_str,
                                 }
-            except Exception as e:
-                msg = str(e)
-                if "401" in msg or "invalid_api_key" in msg:
-                    logger.warning("LM Studio 401: set LM_STUDIO_API_KEY in config.py or env, or turn off Require API key in LM Studio Settings -> Local Server.")
-                else:
-                    logger.debug(f"LM Studio query failed or timed out: {e}")
+                raise ValueError("empty response")
+            except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as e:
+                logger.warning("LM Studio query failed: %s", e)
+                errors.append(inference_error("LM Studio", e))
 
-        # Instant socket check for Ollama (port 11434)
-        if self.backend in ("auto", "ollama") and is_port_open("127.0.0.1", 11434, timeout=0.2):
+        if self.backend in ("auto", "ollama"):
             try:
+                if not is_port_open(*server_address(self.ollama_url), timeout=0.2):
+                    raise urllib.error.URLError("server unavailable")
                 messages = [{"role": "system", "content": system_context}]
                 for turn in self.history[-6:]:
                     messages.append({"role": turn["role"], "content": turn["content"]})
                 messages.append({"role": "user", "content": user_message})
 
-                url = "http://127.0.0.1:11434/v1/chat/completions"
+                url = self.ollama_url + "/v1/chat/completions"
                 payload = {
                     "model": self.model,
                     "messages": messages,
@@ -300,7 +286,7 @@ class ChatEngine:
                 req = urllib.request.Request(
                     url,
                     data=data_bytes,
-                    headers=self._lm_headers(),
+                    headers={"Content-Type": "application/json"},
                     method="POST",
                 )
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as response:
@@ -318,11 +304,13 @@ class ChatEngine:
                                     "model": self.model,
                                     "timestamp": now_str,
                                 }
-            except Exception as e:
-                logger.debug(f"Ollama query failed: {e}")
+                raise ValueError("empty response")
+            except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as e:
+                logger.warning("Ollama query failed: %s", e)
+                errors.append(inference_error("Ollama", e))
 
         # Instant Offline Heuristic Engine (executes in <2ms, guaranteed NO hanging)
-        reply = self._generate_heuristic_reply(user_message, system_context)
+        reply = "Local AI unavailable. " + " ".join(errors) + "\n\n" + self._generate_heuristic_reply(user_message, system_context)
         self._remember(user_message, reply)
 
         return {

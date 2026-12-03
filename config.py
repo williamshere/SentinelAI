@@ -125,4 +125,4 @@ SSD_DAILY_WRITE_GB_ESTIMATE = 30.0
 
 # Chat UI watchdog: re-enable the input if a local inference call runs longer
 # than this.  The worker thread keeps running; only the UI is released.
-CHAT_WATCHDOG_SECONDS = 45
+CHAT_WATCHDOG_SECONDS = 60
