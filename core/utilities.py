@@ -4,6 +4,7 @@ Provides working set RAM trimming, safe disk cleanup, and one-click UAC administ
 """
 import ctypes
 import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -92,14 +93,16 @@ def relaunch_as_admin(app_path: str | Path | None = None) -> bool:
     if os.name != "nt":
         return False
     try:
-        script = app_path or str(Path(sys.argv[0]).resolve())
+        args = list(sys.argv[1:])
+        if not getattr(sys, "frozen", False):
+            args.insert(0, str(Path(app_path or sys.argv[0]).resolve()))
         # Invoke ShellExecuteW with 'runas' to trigger Windows UAC
         ret = ctypes.windll.shell32.ShellExecuteW(
             None,
             "runas",
             sys.executable,
-            f'"{script}"',
-            None,
+            subprocess.list2cmdline(args),
+            os.getcwd(),
             1  # SW_SHOWNORMAL
         )
         # ShellExecute returns > 32 on success

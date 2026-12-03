@@ -58,6 +58,8 @@ For CPU/GPU workloads, saved settings, thermal controls, and result export, see 
 
 All tunables live in one place: refresh intervals (`UI_REFRESH_INTERVAL_MS`, `DB_LOG_INTERVAL_MS`), WMI cache (`WMI_SENSOR_INTERVAL_SECONDS`), alert thresholds (`THRESHOLDS`), debounce (`ALERT_DEBOUNCE_SECONDS`), snapshot retention (`RETENTION_DAYS`, auto-pruned on startup), auto-diagnostics (`AUTO_DIAGNOSTICS_ENABLED`, `AUTO_DIAG_COOLDOWN_SECONDS`), and the local-LLM backend (`LLM_BACKEND`: `"auto"` tries LM Studio on `:1234`, then Ollama on `:11434`; `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`). Optional `HARDWARE_PROFILE` values in `config.py` let you supply CPU, motherboard, cooler, GPU, and storage models when sensors cannot detect them. The rough SSD lifespan estimate uses configurable `SSD_RATED_TBW_ESTIMATE` and `SSD_DAILY_WRITE_GB_ESTIMATE` assumptions; set these to match the drive and typical workload, and treat any resulting projection as approximate.
 
+For AI answers, start the LM Studio local server with a model available, or start Ollama and install the configured `OLLAMA_MODEL`. If LM Studio requires authentication, set the `LM_STUDIO_API_KEY` environment variable before launching SentinelAI. If neither server responds, the app identifies the connection problem and provides rule-based guidance instead. Administrator access alone does not provide CPU temperature readings: LibreHardwareMonitor must also be running with its sensor interface available.
+
 ## Project structure
 
 ```

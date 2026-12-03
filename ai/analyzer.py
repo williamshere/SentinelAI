@@ -4,7 +4,12 @@ Connects to LM Studio (OpenAI-compatible REST API) or local Ollama with heuristi
 """
 from datetime import datetime
 import json
+import logging
+import urllib.error
 import urllib.request
+from .llm import inference_error, lm_studio_model
+
+logger = logging.getLogger("sentinel.analyzer")
 
 try:
     from PySide6.QtCore import QThread, Signal
@@ -128,6 +133,9 @@ class HardwareAnalyzer:
             trigger_reason=trigger_reason,
         )
         recs = get_deterministic_recommendations(metrics, health_score)
+        errors = []
+        if self.backend not in ("auto", "lm_studio", "ollama"):
+            errors.append("Check LLM_BACKEND in config.py; use auto, lm_studio, or ollama.")
 
         # 1. Attempt LM Studio (OpenAI-compatible /v1/chat/completions)
         if self.backend in ("auto", "lm_studio"):
@@ -136,8 +144,9 @@ class HardwareAnalyzer:
                 _headers = {"Content-Type": "application/json"}
                 if self.api_key:
                     _headers["Authorization"] = f"Bearer {self.api_key}"
+                model = lm_studio_model(self.lm_studio_url, _headers, self.model or "google/gemma-2-9b", self.timeout_seconds)
                 payload = {
-                    "model": self.model or "google/gemma-2-9b",
+                    "model": model,
                     "messages": [
                         {"role": "system", "content": SYSTEM_DIAGNOSTIC_PROMPT},
                         {"role": "user", "content": prompt}
@@ -153,7 +162,7 @@ class HardwareAnalyzer:
                     headers=_headers,
                     method="POST",
                 )
-                with urllib.request.urlopen(req, timeout=min(6.0, self.timeout_seconds)) as response:
+                with urllib.request.urlopen(req, timeout=self.timeout_seconds) as response:
                     if response.status == 200:
                         resp_json = json.loads(response.read().decode("utf-8"))
                         raw_text = resp_json["choices"][0]["message"]["content"].strip()
@@ -173,8 +182,10 @@ class HardwareAnalyzer:
                                 "trigger_reason": trigger_reason,
                                 "auto_triggered": auto_triggered,
                             }
-            except Exception:
-                pass
+                raise ValueError("empty response")
+            except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                logger.warning("LM Studio diagnostics failed: %s", exc)
+                errors.append(inference_error("LM Studio", exc))
 
         # 2. Attempt Ollama API
         if self.backend in ("auto", "ollama"):
@@ -216,8 +227,10 @@ class HardwareAnalyzer:
                                 "trigger_reason": trigger_reason,
                                 "auto_triggered": auto_triggered,
                             }
-            except Exception:
-                pass
+                raise ValueError("empty response")
+            except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
+                logger.warning("Ollama diagnostics failed: %s", exc)
+                errors.append(inference_error("Ollama", exc))
 
         # 3. Resilient Rule-Engine Fallback
         score_val = health_score.get("total_score", 100) if health_score else 100
@@ -233,6 +246,7 @@ class HardwareAnalyzer:
             hypothesis = f"Hardware metrics operating within threshold envelopes. CPU at {cpu.get('usage', 0):.1f}%, GPU at {gpu.get('usage', 0):.0f}%."
 
         fallback_lines = [
+            "Local AI unavailable. " + " ".join(errors),
             f"OVERALL ASSESSMENT: {summary}",
             f"ROOT-CAUSE HYPOTHESIS: {hypothesis}",
             "RECOMMENDED ACTIONS:",

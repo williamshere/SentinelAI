@@ -140,6 +140,39 @@ class TestChatEngine(unittest.TestCase):
         self.assertEqual(res["source"], "Sentinel Core (Built-in Diagnostics)")
         self.assertEqual(len(self.engine.history), 2)
 
+    @patch("ai.chat_engine.is_port_open", return_value=True)
+    @patch("urllib.request.urlopen")
+    def test_ollama_uses_configured_server_without_lm_studio_token(self, mock_urlopen, mock_probe):
+        self.engine.backend = "ollama"
+        self.engine.ollama_url = "http://example.test:22111"
+        self.engine.api_key = "lm-only"
+        response = mock_urlopen.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = json.dumps({"choices": [{"message": {"content": "Model answer"}}]}).encode()
+        result = self.engine.ask("Hello", "context")
+        request = mock_urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "http://example.test:22111/v1/chat/completions")
+        self.assertIsNone(request.get_header("Authorization"))
+        mock_probe.assert_called_once_with("example.test", 22111, timeout=0.2)
+        self.assertEqual(result["content"], "Model answer")
+
+    @patch("ai.chat_engine.is_port_open", return_value=True)
+    @patch("urllib.request.urlopen")
+    def test_auth_failure_is_visible_in_offline_response(self, mock_urlopen, mock_probe):
+        self.engine.backend = "lm_studio"
+        mock_urlopen.side_effect = urllib.error.HTTPError("http://localhost", 401, "Unauthorized", {}, None)
+        result = self.engine.ask("Hello", "context")
+        self.assertIn("authentication", result["content"])
+        self.assertIn("Local AI unavailable", result["content"])
+
+    @patch("ai.chat_engine.is_port_open", return_value=True)
+    def test_status_uses_configured_backend_and_address(self, mock_probe):
+        self.engine.backend = "ollama"
+        self.engine.ollama_url = "http://example.test:22111"
+        status = self.engine.get_server_status()
+        mock_probe.assert_called_once_with("example.test", 22111, timeout=0.15)
+        self.assertEqual(status["active_backend"], "Ollama")
+
 
 if __name__ == "__main__":
     unittest.main()

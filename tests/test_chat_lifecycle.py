@@ -1,7 +1,20 @@
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ui.dashboard import SentinelDashboard
+
+
+def test_sensor_warning_separates_elevation_from_sensor_availability():
+    window = SimpleNamespace(sensor_warning_banner=Mock(), btn_elevate=Mock(), sensor_warning_label=Mock())
+    with patch("ui.dashboard.os.name", "nt"):
+        SentinelDashboard._update_sensor_warning(window, False, True, True)
+        window.sensor_warning_banner.setVisible.assert_called_with(True)
+        window.btn_elevate.setVisible.assert_called_with(False)
+        assert "Administrator access is active" in window.sensor_warning_label.setText.call_args.args[0]
+        SentinelDashboard._update_sensor_warning(window, False, True, False)
+        window.btn_elevate.setVisible.assert_called_with(True)
+        SentinelDashboard._update_sensor_warning(window, True, False, True)
+        window.sensor_warning_banner.setVisible.assert_called_with(False)
 
 
 def harness():

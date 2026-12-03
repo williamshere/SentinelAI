@@ -40,6 +40,30 @@ class TestUtilities(unittest.TestCase):
         res = relaunch_as_admin()
         self.assertFalse(res)
 
+    def test_relaunch_source_preserves_script_and_arguments(self):
+        shell = MagicMock(return_value=33)
+        path = MagicMock()
+        path.return_value.resolve.return_value = r"C:\Program Files\Sentinel\app.py"
+        with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.Path", path), \
+             patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell)), create=True), \
+             patch.object(sys, "argv", ["app.py", "--option", "two words"]), \
+             patch.object(sys, "executable", r"C:\Python\pythonw.exe"), \
+             patch.object(sys, "frozen", False, create=True):
+            self.assertTrue(relaunch_as_admin())
+        self.assertEqual(shell.call_args.args[2], r"C:\Python\pythonw.exe")
+        self.assertEqual(shell.call_args.args[3], r'"C:\Program Files\Sentinel\app.py" --option "two words"')
+
+    def test_relaunch_frozen_does_not_pass_exe_as_script(self):
+        shell = MagicMock(return_value=33)
+        with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell)), create=True), \
+             patch.object(sys, "argv", ["SentinelAI.exe", "--option", "two words"]), \
+             patch.object(sys, "executable", r"C:\Program Files\Sentinel\SentinelAI.exe"), \
+             patch.object(sys, "frozen", True, create=True):
+            self.assertTrue(relaunch_as_admin())
+        self.assertEqual(shell.call_args.args[3], '--option "two words"')
+
 
 if __name__ == "__main__":
     unittest.main()
