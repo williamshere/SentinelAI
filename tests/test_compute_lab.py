@@ -61,12 +61,13 @@ def test_cpu_does_not_use_drive_sensor_and_selects_hottest():
 
 
 def test_real_cpu_worker_and_invalid_target():
-    result = subprocess.run([sys.executable, "app.py", "--compute-worker", "cpu", "1", "10"], capture_output=True, text=True, timeout=10)
+    app_path = str(Path(__file__).resolve().parent.parent / "app.py")
+    result = subprocess.run([sys.executable, app_path, "--compute-worker", "cpu", "1", "10"], capture_output=True, text=True, timeout=10)
     assert result.returncode == 0
     rows = [json.loads(line) for line in result.stdout.splitlines()]
     assert rows[-1]["event"] == "complete"
     assert rows[-1]["rate"] > 0
-    result = subprocess.run([sys.executable, "app.py", "--compute-worker", "invalid", "1", "10"], capture_output=True, text=True, timeout=10)
+    result = subprocess.run([sys.executable, app_path, "--compute-worker", "invalid", "1", "10"], capture_output=True, text=True, timeout=10)
     assert result.returncode == 1
 
 
@@ -219,7 +220,17 @@ def test_settings_validate_rejects_non_dict_and_cleans_up_fd(tmp_path):
 def test_compute_opencl_logic_error_matching_and_cleanup(capsys):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
-    import numpy  # Preload before patch.dict(sys.modules) so C-extension isn't evicted
+    try:
+        import numpy  # Preload before patch.dict(sys.modules) so C-extension isn't evicted
+        extra_modules = {}
+    except ImportError:
+        extra_modules = {
+            "numpy": SimpleNamespace(
+                arange=lambda n, dtype=None: list(range(n)),
+                zeros_like=lambda a: list(a),
+                float32=float,
+            )
+        }
     import core.compute as compute
 
     class FakeLogicError(Exception):
@@ -250,7 +261,7 @@ def test_compute_opencl_logic_error_matching_and_cleanup(capsys):
     )
     fake_cl.Program.return_value.build.return_value = MagicMock()
 
-    with patch.dict(sys.modules, {"pyopencl": fake_cl}), \
+    with patch.dict(sys.modules, {"pyopencl": fake_cl, **extra_modules}), \
          patch.dict(os.environ, {"SENTINEL_GPU_NAME": "NVIDIA GeForce RTX 5070"}):
         step, name, unit = compute.gpu_step()
     assert name == "GeForce RTX 5070 Laptop GPU"
@@ -263,7 +274,7 @@ def test_compute_opencl_logic_error_matching_and_cleanup(capsys):
 
     # get_platforms raising LogicError fails cleanly as RuntimeError
     fake_cl.get_platforms.side_effect = FakeLogicError("PLATFORM_NOT_FOUND_KHR")
-    with patch.dict(sys.modules, {"pyopencl": fake_cl}):
+    with patch.dict(sys.modules, {"pyopencl": fake_cl, **extra_modules}):
         with pytest.raises(RuntimeError, match="OpenCL platform query failed"):
             compute.gpu_step()
 
