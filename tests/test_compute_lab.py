@@ -224,11 +224,23 @@ def test_compute_opencl_logic_error_matching_and_cleanup(capsys):
         import numpy  # Preload before patch.dict(sys.modules) so C-extension isn't evicted
         extra_modules = {}
     except ImportError:
+        class _FakeArray:
+            nbytes = 4
+            size = 1
+            shape = (1,)
+            def copy(self):
+                return self
+            def __mul__(self, other):
+                return self
+            def __add__(self, other):
+                return self
+
         extra_modules = {
             "numpy": SimpleNamespace(
-                arange=lambda n, dtype=None: list(range(n)),
-                zeros_like=lambda a: list(a),
-                float32=float,
+                uint32=lambda x=0: x,
+                arange=lambda n, dtype=None: _FakeArray(),
+                empty_like=lambda a: _FakeArray(),
+                array_equal=lambda a, b: True,
             )
         }
     import core.compute as compute
