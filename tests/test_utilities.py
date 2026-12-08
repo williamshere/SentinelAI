@@ -68,7 +68,10 @@ class TestUtilities(unittest.TestCase):
         from ctypes import wintypes
 
         shell_fail = MagicMock(return_value=5)  # SE_ERR_ACCESSDENIED (<= 32)
+        path = MagicMock()
+        path.return_value.resolve.return_value = "app.py"
         with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.Path", path), \
              patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell_fail)), create=True), \
              patch.object(sys, "argv", ["app.py"]), \
              patch.object(sys, "frozen", False, create=True):
@@ -77,6 +80,7 @@ class TestUtilities(unittest.TestCase):
 
         shell_ok = MagicMock(return_value=33)
         with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.Path", path), \
              patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell_ok)), create=True), \
              patch.object(sys, "argv", []), \
              patch.object(sys, "frozen", False, create=True):
