@@ -107,13 +107,19 @@ def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) ->
         "[pscustomobject]@{Model=$pd.FriendlyName;MediaType=$pd.MediaType;Wear=$r.Wear;Temperature=$r.Temperature;PowerOnHours=$r.PowerOnHours;UnsafeShutdowns=$us;ReadErrors=$r.ReadErrorsTotal;WriteErrors=$r.WriteErrorsTotal}|ConvertTo-Json -Compress"
     )
     try:
-        startupinfo = subprocess.STARTUPINFO()
-        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        startupinfo.wShowWindow = 0
+        run_kwargs = {"capture_output": True, "text": True, "timeout": 5.0}
+        startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
+        if startupinfo_cls is not None:
+            startupinfo = startupinfo_cls()
+            startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+            startupinfo.wShowWindow = 0
+            run_kwargs["startupinfo"] = startupinfo
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", None)
+        if creationflags is not None:
+            run_kwargs["creationflags"] = creationflags
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-            capture_output=True, text=True, timeout=5.0,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000), startupinfo=startupinfo,
+            **run_kwargs,
         )
         raw = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else {}
         if not isinstance(raw, dict) or not raw:
