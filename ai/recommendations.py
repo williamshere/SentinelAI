@@ -1,6 +1,7 @@
 """
 ai/recommendations.py - Deterministic rule-based hardware advice and recommendation synthesizer.
 """
+from .llm import safe_float
 
 
 def get_deterministic_recommendations(metrics: dict, health_score: dict | None = None) -> list[str]:
@@ -9,32 +10,34 @@ def get_deterministic_recommendations(metrics: dict, health_score: dict | None =
     hardware-agnostic technical recommendations.
     """
     recs = []
-    cpu = metrics.get("cpu", {})
-    ram = metrics.get("ram", {})
-    disk = metrics.get("disk", {})
-    gpu = metrics.get("gpu", {})
+    cpu = metrics.get("cpu") or {}
+    ram = metrics.get("ram") or {}
+    disk = metrics.get("disk") or {}
+    gpu = metrics.get("gpu") or {}
 
-    cpu_usage = float(cpu.get("usage", 0.0) or 0.0)
-    cpu_temp = float(cpu.get("temperature", 0.0) or 0.0)
-    ram_pct = float(ram.get("percent", 0.0) or 0.0)
-    disk_pct = float(disk.get("percent", 0.0) or 0.0)
+    cpu_usage = safe_float(cpu.get("usage"))
+    cpu_temp = safe_float(cpu.get("temperature"))
+    cpu_temp_measured = not cpu.get("is_estimated_temp") and cpu.get("temp_available") is not False
+    ram_pct = safe_float(ram.get("percent"))
+    disk_pct = safe_float(disk.get("percent"))
 
-    # 1. Thermal checks
-    if cpu_temp >= 85.0:
-        recs.append("CPU temperature is high (>=85°C): Check the processor's thermal limits, cooler operation, and airflow.")
-    elif cpu_temp >= 75.0:
-        recs.append("CPU temperature is elevated (>=75°C): Check the cooler and case airflow under sustained load.")
+    # 1. Thermal checks (only act on measured CPU temperature sensors)
+    if cpu_temp_measured:
+        if cpu_temp >= 85.0:
+            recs.append("CPU temperature is high (>=85°C): Check the processor's thermal limits, cooler operation, and airflow.")
+        elif cpu_temp >= 75.0:
+            recs.append("CPU temperature is elevated (>=75°C): Check the cooler and case airflow under sustained load.")
 
     if gpu.get("available"):
-        gpu_temp = float(gpu.get("temperature", 0.0) or 0.0)
-        gpu_usage = float(gpu.get("usage", 0.0) or 0.0)
-        vram_used = gpu.get("vram_used", 0)
-        vram_total = gpu.get("vram_total", 1) or 1
-        vram_pct = (vram_used / vram_total) * 100.0
+        gpu_temp = safe_float(gpu.get("temperature"))
+        gpu_usage = safe_float(gpu.get("usage"))
+        vram_used = max(0.0, safe_float(gpu.get("vram_used")))
+        vram_total = safe_float(gpu.get("vram_total"))
+        vram_pct = (vram_used / vram_total) * 100.0 if vram_total > 0 else None
 
         if gpu_temp >= 82.0:
             recs.append("GPU core temperature is elevated (>=82°C): Check the GPU's manufacturer limits, fan operation, and case airflow.")
-        if vram_pct >= 90.0:
+        if vram_pct is not None and vram_pct >= 90.0:
             recs.append(f"GPU memory is near capacity ({vram_pct:.1f}%): Reduce graphics or compute workload memory use.")
         elif gpu_usage >= 95.0 and cpu_usage <= 20.0:
             recs.append("GPU bound workload detected: System has significant CPU compute headroom for background logging and analytics.")

@@ -47,7 +47,58 @@ class TestDriverManager(unittest.TestCase):
         self.assertEqual(formatted[0]["category"], "Display / GPU")
         self.assertEqual(formatted[1]["category"], "Network / LAN")
         self.assertEqual(formatted[2]["category"], "Storage Controller")
-        self.assertEqual(formatted[0]["driver_date"], "2026081500")
+        self.assertEqual(formatted[0]["driver_date"], "2026-08-15")
+        self.assertEqual(formatted[1]["driver_date"], "2026-05-10")
+        self.assertEqual(formatted[2]["driver_date"], "2026-01-01")
+
+    def test_format_driver_date_variants(self):
+        raw_items = [
+            {"DeviceName": "A", "DeviceClass": "Display", "DriverDate": "2025-11-04"},
+            {"DeviceName": "B", "DeviceClass": "Net", "DriverDate": "/Date(1786752000000)/"},
+            {"DeviceName": "C", "DeviceClass": "System", "DriverDate": "2024-03-09T12:34:56"},
+            {"DeviceName": "D", "DeviceClass": "MEDIA", "DriverDate": None},
+            {"DeviceName": "E", "DeviceClass": "hdc", "DriverDate": "invalid"},
+        ]
+        formatted = self.dm._format_driver_entries(raw_items)
+        self.assertEqual([d["driver_date"] for d in formatted], [
+            "2025-11-04",
+            "2026-08-15",
+            "2024-03-09",
+            "Unknown",
+            "Unknown",
+        ])
+
+    def test_scan_drivers_mocked_powershell_no_first_40_truncation(self):
+        import json as _json
+        payload = [
+            {
+                "DeviceName": f"Device {i}",
+                "DeviceClass": "System" if i < 45 else "Display",
+                "DriverVersion": "1.0",
+                "DriverDate": "2026-08-15",
+                "Manufacturer": "Test",
+            }
+            for i in range(50)
+        ]
+        mock_res = MagicMock(stdout=_json.dumps(payload), returncode=0)
+        with patch("core.driver_manager.os.name", "nt"), \
+             patch("core.driver_manager.subprocess.run", return_value=mock_res) as mock_run:
+            drivers = self.dm.scan_drivers()
+        self.assertEqual(len(drivers), 50)
+        self.assertEqual(drivers[-1]["category"], "Display / GPU")
+        ps_cmd = mock_run.call_args.args[0][-1]
+        self.assertNotIn("-First 40", ps_cmd)
+
+    def test_launch_device_manager_uses_startfile_and_handles_failure(self):
+        with patch("core.driver_manager.os.name", "posix"):
+            self.assertFalse(self.dm.launch_device_manager())
+        with patch("core.driver_manager.os.name", "nt"), \
+             patch("core.driver_manager.os.startfile", create=True) as mock_startfile:
+            self.assertTrue(self.dm.launch_device_manager())
+            mock_startfile.assert_called_once_with("devmgmt.msc")
+        with patch("core.driver_manager.os.name", "nt"), \
+             patch("core.driver_manager.os.startfile", side_effect=OSError("missing"), create=True):
+            self.assertFalse(self.dm.launch_device_manager())
 
     def test_scan_hardware_changes(self):
         with patch("core.driver_manager.os.name", "posix"):

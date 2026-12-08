@@ -3,6 +3,7 @@ tests/test_predictive.py - Comprehensive unit tests for Sentinel AI Predictive H
 Covers thermal degradation calculations, 360mm AIO calibration, GPU hotspot evaluation,
 NVMe lifespan projections, and SQLite database baseline persistence.
 """
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -63,6 +64,11 @@ class TestPredictiveEngine(unittest.TestCase):
         self.assertEqual(delta, 12.0)
         self.assertEqual(status, "Optimal Die Contact")
 
+        # Zero delta (hotspot == edge) must not be discarded as unavailable
+        delta_zero, status_zero = self.engine.evaluate_gpu_hotspot(edge_temp=65.0, hotspot_temp=65.0)
+        self.assertEqual(delta_zero, 0.0)
+        self.assertEqual(status_zero, "Optimal Die Contact")
+
         # Early pump-out: edge 65°C, hotspot 84°C -> delta 19°C
         delta_warn, status_warn = self.engine.evaluate_gpu_hotspot(edge_temp=65.0, hotspot_temp=84.0)
         self.assertEqual(delta_warn, 19.0)
@@ -72,6 +78,14 @@ class TestPredictiveEngine(unittest.TestCase):
         delta_crit, status_crit = self.engine.evaluate_gpu_hotspot(edge_temp=65.0, hotspot_temp=90.0)
         self.assertEqual(delta_crit, 25.0)
         self.assertEqual(status_crit, "Severe Contact Pressure Loss")
+
+    def test_evaluate_system_accepts_zero_hotspot_delta(self):
+        assessment = self.engine.evaluate_system(
+            {"cpu": {}, "gpu": {"temperature": 62.0, "hotspot_temperature": 62.0}},
+            storage_health=None,
+        )
+        self.assertEqual(assessment.gpu_hotspot_delta, 0.0)
+        self.assertEqual(assessment.gpu_contact_status, "Optimal Die Contact")
 
     def test_ssd_lifespan_projection(self):
         years, status = self.engine.project_ssd_lifespan(wear_percent=5.0, rated_tbw=600.0, daily_write_gb=30.0)
@@ -91,6 +105,21 @@ class TestPredictiveEngine(unittest.TestCase):
         years, status = self.engine.project_ssd_lifespan(None)
         self.assertIsNone(years)
         self.assertIn("SMART wear data required", status)
+
+    def test_ssd_lifespan_bounds_validation(self):
+        for bad_wear in (-5.0, 105.0, float("nan"), float("inf")):
+            years, status = self.engine.project_ssd_lifespan(bad_wear)
+            self.assertIsNone(years)
+            self.assertIn("invalid SMART wear", status)
+
+        for bad_tbw in (0.0, -100.0, float("nan")):
+            years, status = self.engine.project_ssd_lifespan(10.0, rated_tbw=bad_tbw)
+            self.assertIsNone(years)
+            self.assertIn("invalid SSD endurance", status)
+
+    def test_thermal_resistance_handles_none_and_non_finite(self):
+        self.assertEqual(self.engine.calculate_thermal_resistance(None, 100.0), AIO_360_NOMINAL_THETA)
+        self.assertEqual(self.engine.calculate_thermal_resistance(60.0, float("nan")), AIO_360_NOMINAL_THETA)
 
     def test_full_system_synthesis(self):
         metrics = {
@@ -134,11 +163,30 @@ class TestPredictiveEngine(unittest.TestCase):
         self.assertIn("unavailable", assessment.predictive_advisory.lower())
 
     def test_storage_health_sensor(self):
-        sh = get_storage_health("C:")
-        self.assertIn("health_percent", sh)
-        self.assertIn("wear_percent", sh)
-        self.assertIn("model", sh)
-        self.assertIsInstance(sh["available"], bool)
+        import sensors.storage_health as storage_health
+        completed = MagicMock(
+            returncode=0,
+            stdout=json.dumps({
+                "Model": "Mock NVMe SSD",
+                "MediaType": "SSD",
+                "Wear": 4,
+                "Temperature": 38,
+                "PowerOnHours": 1200,
+                "ReadErrors": 0,
+                "WriteErrors": 0,
+            }),
+        )
+        with (
+            patch.object(storage_health, "_cache", {}),
+            patch.object(storage_health.os, "name", "nt"),
+            patch.object(storage_health.subprocess, "run", return_value=completed) as mock_run,
+        ):
+            sh = get_storage_health("C:", force_refresh=True)
+        mock_run.assert_called_once()
+        self.assertEqual(sh["model"], "Mock NVMe SSD")
+        self.assertEqual(sh["wear_percent"], 4.0)
+        self.assertEqual(sh["health_percent"], 96.0)
+        self.assertTrue(sh["available"])
 
     def test_database_predictive_integration(self):
         with tempfile.TemporaryDirectory() as tmp:
