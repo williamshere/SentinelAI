@@ -83,6 +83,35 @@ class TestHistoryQueries(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.db.get_history_stats(hours=1, metric="not_a_column")
 
+    def test_series_invalid_max_points_raises_value_error(self):
+        with self.assertRaises(ValueError):
+            self.db.get_history_series(hours=1, metric="cpu_usage", max_points=0)
+        with self.assertRaises(ValueError):
+            self.db.get_history_series(hours=1, metric="cpu_usage", max_points=-5)
+
+    def test_series_normalizes_microseconds_at_start_boundary(self):
+        from unittest.mock import patch as _patch
+        fixed_now = datetime(2026, 6, 1, 12, 0, 0, 950000, tzinfo=timezone.utc)
+        boundary_ts = _ts(fixed_now.replace(microsecond=0) - timedelta(hours=1))
+        with self.db._get_connection() as conn:
+            conn.execute("DELETE FROM telemetry_snapshots;")
+            for offset in (0, 600, 1200, 1800, 2400):
+                ts = _ts(fixed_now.replace(microsecond=0) - timedelta(hours=1) + timedelta(seconds=offset))
+                conn.execute(
+                    "INSERT INTO telemetry_snapshots (timestamp, cpu_usage, ram_percent, ram_used_gb, disk_percent) "
+                    "VALUES (?, 42.0, 50.0, 8.0, 40.0);",
+                    (ts,),
+                )
+            conn.commit()
+        class _FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return fixed_now if tz else fixed_now.replace(tzinfo=None)
+        with _patch("database.manager.datetime", _FrozenDateTime):
+            series = self.db.get_history_series(hours=1, metric="cpu_usage", max_points=3)
+        self.assertGreaterEqual(len(series), 1)
+        self.assertEqual(series[0][0], boundary_ts)
+
     def test_snapshots_in_range_for_csv(self):
         start = self.now - timedelta(hours=1)
         rows = self.db.get_snapshots_in_range(start, self.now + timedelta(minutes=1))

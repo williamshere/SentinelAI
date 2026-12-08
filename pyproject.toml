@@ -4,7 +4,7 @@ version = "0.2.0"
 description = "Low-impact Windows hardware telemetry dashboard"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "PySide6>=6.6,<6.13",
+    "PySide6>=6.8.0,<6.13",
     "psutil>=5.9",
     "nvidia-ml-py>=12.535.133",
     "gpustat>=1.1.1",
@@ -14,6 +14,8 @@ dependencies = [
 
 [project.optional-dependencies]
 gpu = ["pyopencl>=2024.1", "numpy>=1.26"]
+dev = ["pytest>=9.0.0"]
+build = ["pyinstaller>=6.4.0", "Pillow>=10.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -26,3 +28,7 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools]
 packages = ["ai", "core", "database", "sensors", "ui"]
 py-modules = ["app", "config"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+"*" = ["assets/*.ico"]

@@ -2,6 +2,7 @@
 
 import os
 import platform
+from .llm import safe_float
 
 try:
     from config import HARDWARE_PROFILE
@@ -22,9 +23,8 @@ Maintain a direct, highly technical, and concise tone without conversational flu
 
 def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) -> list[str]:
     """Build a hardware profile from explicit config overrides and live sensor data."""
-    cpu = metrics.get("cpu", {})
-    gpu = metrics.get("gpu", {})
-    ram = metrics.get("ram", {})
+    gpu = metrics.get("gpu") or {}
+    ram = metrics.get("ram") or {}
     profile = HARDWARE_PROFILE if isinstance(HARDWARE_PROFILE, dict) else {}
 
     cpu_model = (
@@ -48,12 +48,13 @@ def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) ->
         and detected_storage.casefold() not in {"windows storage device", "storage smart unavailable", "unknown"}
         else str(profile.get("storage") or "").strip()
     )
+    ram_total = safe_float(ram.get("total"))
     components = [
         ("CPU", cpu_model),
         ("Motherboard", str(profile.get("motherboard") or "").strip()),
         ("CPU cooler", str(profile.get("cpu_cooler") or "").strip()),
         ("GPU", gpu_model),
-        ("Memory", f"{ram['total'] / (1024**3):.1f} GB" if ram.get("total") else ""),
+        ("Memory", f"{ram_total / (1024**3):.1f} GB" if ram_total > 0 else ""),
         ("Storage", storage_model),
     ]
     lines = ["### HARDWARE PROFILE (detected or configured; unknown details are omitted)"]
@@ -70,10 +71,10 @@ def build_telemetry_prompt(
     trigger_reason: str | None = None,
 ) -> str:
     """Constructs a compact, structured prompt payload from telemetry, alerts, and optional trigger event."""
-    cpu = metrics.get("cpu", {})
-    ram = metrics.get("ram", {})
-    disk = metrics.get("disk", {})
-    gpu = metrics.get("gpu", {})
+    cpu = metrics.get("cpu") or {}
+    ram = metrics.get("ram") or {}
+    disk = metrics.get("disk") or {}
+    gpu = metrics.get("gpu") or {}
 
     prompt_lines = []
 
@@ -83,38 +84,60 @@ def build_telemetry_prompt(
         prompt_lines.append("IMMEDIATE ACTION REQUIRED: Prioritize diagnosing the root cause of this specific anomaly.")
         prompt_lines.append("")
 
+    cpu_usage = safe_float(cpu.get("usage"))
+    cpu_freq = safe_float(cpu.get("frequency"))
+    cpu_temp = safe_float(cpu.get("temperature"))
+    cpu_power = safe_float(cpu.get("power_watts"))
+    ram_pct = safe_float(ram.get("percent"))
+    ram_used = safe_float(ram.get("used"))
+    ram_total = safe_float(ram.get("total"))
+    disk_pct = safe_float(disk.get("percent"))
+    disk_mount = disk.get("mount") or "/"
+
     prompt_lines.extend([
         "### CURRENT SYSTEM TELEMETRY SNAPSHOT",
-        f"- CPU Usage: {cpu.get('usage', 0.0):.1f}% | Clock: {cpu.get('frequency', 0.0):.0f} MHz",
-        f"- CPU Temp: {cpu.get('temperature', 0.0):.1f}°C | Power: {cpu.get('power_watts', 0.0):.1f} W",
-        f"- Memory (RAM): {ram.get('percent', 0.0):.1f}% used ({ram.get('used', 0) / (1024**3):.1f} / {ram.get('total', 0) / (1024**3):.1f} GB)",
-        f"- Disk: {disk.get('percent', 0.0):.1f}% capacity ({disk.get('mount', '/')})",
+        f"- CPU Usage: {cpu_usage:.1f}% | Clock: {cpu_freq:.0f} MHz",
+        f"- CPU Temp: {cpu_temp:.1f}°C | Power: {cpu_power:.1f} W",
+        f"- CPU temperature source: {cpu.get('temp_source') or 'unknown'}; power source: {cpu.get('power_source') or 'unknown'}. Estimates are not measurements.",
+        f"- Memory (RAM): {ram_pct:.1f}% used ({ram_used / (1024**3):.1f} / {ram_total / (1024**3):.1f} GB)",
+        f"- Disk: {disk_pct:.1f}% capacity ({disk_mount})",
     ])
-    prompt_lines.extend(hardware_profile_lines(metrics))
+    prompt_lines.extend(hardware_profile_lines(metrics, storage_health=metrics.get("storage_health")))
 
     if gpu.get("available"):
+        gpu_usage = safe_float(gpu.get("usage"))
+        gpu_temp = safe_float(gpu.get("temperature"))
+        gpu_clock = safe_float(gpu.get("clock_mhz"))
+        vram_used = safe_float(gpu.get("vram_used"))
+        vram_total = safe_float(gpu.get("vram_total"))
+        gpu_power = safe_float(gpu.get("power_watts"))
         prompt_lines.append(
-            f"- GPU: {gpu.get('name', 'NVIDIA GPU')} | Usage: {gpu.get('usage', 0.0):.0f}% | Temp: {gpu.get('temperature', 0.0):.0f}°C | Clock: {gpu.get('clock_mhz', 0)} MHz"
+            f"- GPU: {gpu.get('name') or 'NVIDIA GPU'} | Usage: {gpu_usage:.0f}% | Temp: {gpu_temp:.0f}°C | Clock: {gpu_clock:.0f} MHz"
         )
         prompt_lines.append(
-            f"- VRAM: {gpu.get('vram_used', 0) / (1024**3):.1f} / {gpu.get('vram_total', 0) / (1024**3):.1f} GB | Board Power: {gpu.get('power_watts', 0.0):.0f} W"
+            f"- VRAM: {vram_used / (1024**3):.1f} / {vram_total / (1024**3):.1f} GB | Board Power: {gpu_power:.0f} W"
         )
     else:
         prompt_lines.append("- GPU: Sensor telemetry unavailable or inactive.")
 
     if health_score:
+        def _fmt_pct(val) -> str:
+            return f"{val}%" if val is not None else "N/A"
+
         prompt_lines.append(
-            f"- Composite PC Health Score: {health_score.get('total_score', 0)}/100 ({health_score.get('status', 'Unknown')})"
+            f"- Composite PC Health Score: {health_score.get('total_score', 0)}/100 ({health_score.get('status') or 'Unknown'})"
         )
         prompt_lines.append(
-            f"  (Thermal: {health_score.get('thermal_score', 0)}%, Memory/Storage: {health_score.get('memory_storage_score', 0)}%, Headroom: {health_score.get('headroom_score', 0)}%)"
+            f"  (Thermal: {_fmt_pct(health_score.get('thermal_score'))}, "
+            f"Memory/Storage: {_fmt_pct(health_score.get('memory_storage_score'))}, "
+            f"Headroom: {_fmt_pct(health_score.get('headroom_score'))})"
         )
 
     if alerts:
         prompt_lines.append("\n### RECENT ALERTS & ANOMALIES (Trailing Window)")
         for a in alerts[:5]:
             ts = a.get("timestamp", "")
-            sev = a.get("severity", "info").upper()
+            sev = str(a.get("severity") or "info").upper()
             msg = a.get("message", "")
             prompt_lines.append(f"- [{sev}] {ts}: {msg}")
     else:

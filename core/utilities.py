@@ -4,6 +4,7 @@ Provides working set RAM trimming, safe disk cleanup, and one-click UAC administ
 """
 import ctypes
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -69,12 +70,16 @@ def clean_disk_temp() -> tuple[bool, str, float]:
         return False, "Temp directory not found", 0.0
 
     cutoff = time.time() - 86400
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
     for item in temp_dir.glob("*"):
         try:
-            # Skip folders, links, and recent files used by active applications.
-            if item.is_symlink() or not item.is_file() or item.stat().st_mtime >= cutoff:
+            st = item.lstat()
+            # Skip folders, symlinks, NTFS junctions/reparse points, and recent files.
+            if not stat.S_ISREG(st.st_mode) or st.st_mtime >= cutoff:
                 continue
-            size = item.stat().st_size
+            if getattr(st, "st_file_attributes", 0) & reparse_flag:
+                continue
+            size = st.st_size
             item.unlink()
             bytes_freed += size
             files_deleted += 1
@@ -93,19 +98,28 @@ def relaunch_as_admin(app_path: str | Path | None = None) -> bool:
     if os.name != "nt":
         return False
     try:
-        args = list(sys.argv[1:])
+        from ctypes import wintypes
+
+        args = list(sys.argv[1:]) if len(sys.argv) > 1 else []
         if not getattr(sys, "frozen", False):
-            args.insert(0, str(Path(app_path or sys.argv[0]).resolve()))
+            script = app_path or (sys.argv[0] if sys.argv else None)
+            if not script:
+                return False
+            args.insert(0, str(Path(script).resolve()))
+
         # Invoke ShellExecuteW with 'runas' to trigger Windows UAC
-        ret = ctypes.windll.shell32.ShellExecuteW(
+        shell_execute = ctypes.windll.shell32.ShellExecuteW
+        shell_execute.restype = wintypes.HINSTANCE
+        ret = shell_execute(
             None,
             "runas",
             sys.executable,
             subprocess.list2cmdline(args),
             os.getcwd(),
-            1  # SW_SHOWNORMAL
+            1,  # SW_SHOWNORMAL
         )
         # ShellExecute returns > 32 on success
-        return ret > 32
+        code = ret.value if hasattr(ret, "value") else ret
+        return bool(code and int(code) > 32)
     except Exception:
         return False

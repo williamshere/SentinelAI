@@ -5,9 +5,10 @@ Connects to LM Studio (OpenAI-compatible REST API) or local Ollama with heuristi
 from datetime import datetime
 import json
 import logging
+from typing import Callable
 import urllib.error
 import urllib.request
-from .llm import inference_error, lm_studio_model
+from .llm import inference_error, is_port_open, lm_studio_model, safe_float, server_address
 
 logger = logging.getLogger("sentinel.analyzer")
 
@@ -15,16 +16,7 @@ try:
     from PySide6.QtCore import QThread, Signal
 except ImportError:
     # Graceful degradation: pure-logic use (tests, scripts) must not hard-require Qt.
-    class QThread:
-        def __init__(self, *args, **kwargs): pass
-        def start(self): pass
-        def isRunning(self): return False
-        def wait(self, *args, **kwargs): return True
-    def Signal(*args, **kwargs):
-        class DummySignal:
-            def connect(self, fn): self.fn = fn
-            def emit(self, val): getattr(self, "fn", lambda x: None)(val)
-        return DummySignal()
+    from .llm import FallbackQThread as QThread, FallbackSignal as Signal
 
 try:
     from config import (
@@ -72,31 +64,47 @@ Maintain a direct, highly technical, and concise tone without conversational flu
                 health_score: dict | None = None,
                 trigger_reason: str | None = None,
             ) -> str:
-                cpu = metrics.get("cpu", {})
-                ram = metrics.get("ram", {})
-                gpu = metrics.get("gpu", {})
-                disk = metrics.get("disk", {})
+                cpu = metrics.get("cpu") or {}
+                ram = metrics.get("ram") or {}
+                gpu = metrics.get("gpu") or {}
+                disk = metrics.get("disk") or {}
                 lines = []
                 if trigger_reason:
                     lines.append(f"### 🚨 TRIGGERING CRITICAL ANOMALY EVENT\nCRITICAL BREACH: {trigger_reason}\n")
                 lines.extend([
                     "### CURRENT SYSTEM TELEMETRY SNAPSHOT",
-                    f"- CPU Usage: {cpu.get('usage', 0.0):.1f}% | Clock: {cpu.get('frequency', 0.0):.0f} MHz",
-                    f"- CPU Temp: {cpu.get('temperature', 0.0):.1f}°C | Power: {cpu.get('power_watts', 0.0):.1f} W",
-                    f"- Memory (RAM): {ram.get('percent', 0.0):.1f}% used ({ram.get('used', 0) / (1024**3):.1f} / {ram.get('total', 0) / (1024**3):.1f} GB)",
-                    f"- Disk: {disk.get('percent', 0.0):.1f}% capacity ({disk.get('mount', '/')})",
+                    f"- CPU Usage: {safe_float(cpu.get('usage')):.1f}% | Clock: {safe_float(cpu.get('frequency')):.0f} MHz",
+                    f"- CPU Temp: {safe_float(cpu.get('temperature')):.1f}°C | Power: {safe_float(cpu.get('power_watts')):.1f} W",
+                    f"- Memory (RAM): {safe_float(ram.get('percent')):.1f}% used ({safe_float(ram.get('used')) / (1024**3):.1f} / {safe_float(ram.get('total')) / (1024**3):.1f} GB)",
+                    f"- Disk: {safe_float(disk.get('percent')):.1f}% capacity ({disk.get('mount') or '/'})",
                 ])
-                lines.append(f"- CPU temperature source: {cpu.get('temp_source', 'unknown')}; power source: {cpu.get('power_source', 'unknown')}. Estimates are not measurements.")
+                lines.append(f"- CPU temperature source: {cpu.get('temp_source') or 'unknown'}; power source: {cpu.get('power_source') or 'unknown'}. Estimates are not measurements.")
                 if gpu.get("available"):
-                    lines.append(f"- GPU: {gpu.get('name', 'NVIDIA GPU')} | Usage: {gpu.get('usage', 0.0):.0f}% | Temp: {gpu.get('temperature', 0.0):.0f}°C")
+                    lines.append(f"- GPU: {gpu.get('name') or 'NVIDIA GPU'} | Usage: {safe_float(gpu.get('usage')):.0f}% | Temp: {safe_float(gpu.get('temperature')):.0f}°C")
                 if alerts:
                     lines.append("\n### RECENT ALERTS & ANOMALIES")
                     for a in alerts[:5]:
-                        lines.append(f"- [{a.get('severity', 'info').upper()}] {a.get('timestamp', '')}: {a.get('message', '')}")
+                        sev = str(a.get("severity") or "info").upper()
+                        lines.append(f"- [{sev}] {a.get('timestamp', '')}: {a.get('message', '')}")
                 return "\n".join(lines)
 
             def get_deterministic_recommendations(metrics: dict, health_score: dict | None = None) -> list[str]:
                 return ["System operating within optimal parameters. All thermal and hardware headrooms are healthy."]
+
+
+def _extract_summary(raw_text: str) -> str:
+    """Extract a concise one-line summary, handling section headers ending with ':'."""
+    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if ":" in first:
+        after = first.split(":", 1)[1].strip()
+        if after:
+            return after
+        if len(lines) > 1:
+            return lines[1]
+    return first
 
 
 class HardwareAnalyzer:
@@ -118,6 +126,34 @@ class HardwareAnalyzer:
         self.model = model
         self.timeout_seconds = timeout_seconds
 
+    @staticmethod
+    def _build_result(
+        *,
+        success: bool,
+        source: str,
+        model: str,
+        assessment: str,
+        summary: str,
+        recommendations: list[str],
+        trigger_reason: str | None,
+        auto_triggered: bool,
+        aborted: bool = False,
+    ) -> dict:
+        result = {
+            "success": success,
+            "source": source,
+            "model": model,
+            "assessment": assessment,
+            "summary": summary,
+            "recommendations": recommendations,
+            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "trigger_reason": trigger_reason,
+            "auto_triggered": auto_triggered,
+        }
+        if aborted:
+            result["aborted"] = True
+        return result
+
     def analyze(
         self,
         metrics: dict,
@@ -125,6 +161,7 @@ class HardwareAnalyzer:
         health_score: dict | None = None,
         trigger_reason: str | None = None,
         auto_triggered: bool = False,
+        abort_check: Callable[[], bool] | None = None,
     ) -> dict:
         prompt = build_telemetry_prompt(
             metrics=metrics,
@@ -137,14 +174,40 @@ class HardwareAnalyzer:
         if self.backend not in ("auto", "lm_studio", "ollama"):
             errors.append("Check LLM_BACKEND in config.py; use auto, lm_studio, or ollama.")
 
+        def _is_aborted() -> bool:
+            return bool(abort_check and abort_check())
+
+        def _aborted() -> dict:
+            return self._build_result(
+                success=False,
+                source="Sentinel Diagnostics (Aborted)",
+                model="Cancelled",
+                assessment="Diagnostic analysis cancelled.",
+                summary="Diagnostic analysis cancelled.",
+                recommendations=recs,
+                trigger_reason=trigger_reason,
+                auto_triggered=auto_triggered,
+                aborted=True,
+            )
+
+        if _is_aborted():
+            return _aborted()
+
         # 1. Attempt LM Studio (OpenAI-compatible /v1/chat/completions)
         if self.backend in ("auto", "lm_studio"):
             try:
+                host, port = server_address(self.lm_studio_url)
+                if not is_port_open(host, port, timeout=0.2):
+                    raise urllib.error.URLError("server unavailable")
+                if _is_aborted():
+                    return _aborted()
                 url = f"{self.lm_studio_url}/chat/completions"
                 _headers = {"Content-Type": "application/json"}
                 if self.api_key:
                     _headers["Authorization"] = f"Bearer {self.api_key}"
                 model = lm_studio_model(self.lm_studio_url, _headers, self.model or "google/gemma-2-9b", self.timeout_seconds)
+                if _is_aborted():
+                    return _aborted()
                 payload = {
                     "model": model,
                     "messages": [
@@ -166,30 +229,34 @@ class HardwareAnalyzer:
                     if response.status == 200:
                         resp_json = json.loads(response.read().decode("utf-8"))
                         raw_text = resp_json["choices"][0]["message"]["content"].strip()
-                        model_id = resp_json.get("model", "LM Studio")
+                        model_id = resp_json.get("model") or "LM Studio"
                         if raw_text:
-                            summary_line = raw_text.split("\n")[0].strip()
-                            if ":" in summary_line:
-                                summary_line = summary_line.split(":", 1)[1].strip()
-                            return {
-                                "success": True,
-                                "source": f"LM Studio ({model_id})",
-                                "model": model_id,
-                                "assessment": raw_text,
-                                "summary": summary_line,
-                                "recommendations": recs,
-                                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                "trigger_reason": trigger_reason,
-                                "auto_triggered": auto_triggered,
-                            }
+                            return self._build_result(
+                                success=True,
+                                source=f"LM Studio ({model_id})",
+                                model=model_id,
+                                assessment=raw_text,
+                                summary=_extract_summary(raw_text),
+                                recommendations=recs,
+                                trigger_reason=trigger_reason,
+                                auto_triggered=auto_triggered,
+                            )
                 raise ValueError("empty response")
             except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
                 logger.warning("LM Studio diagnostics failed: %s", exc)
                 errors.append(inference_error("LM Studio", exc))
 
+        if _is_aborted():
+            return _aborted()
+
         # 2. Attempt Ollama API
         if self.backend in ("auto", "ollama"):
             try:
+                host, port = server_address(self.ollama_url)
+                if not is_port_open(host, port, timeout=0.2):
+                    raise urllib.error.URLError("server unavailable")
+                if _is_aborted():
+                    return _aborted()
                 url = f"{self.ollama_url}/api/generate"
                 payload = {
                     "model": self.model,
@@ -211,39 +278,43 @@ class HardwareAnalyzer:
                 with urllib.request.urlopen(req, timeout=self.timeout_seconds) as response:
                     if response.status == 200:
                         resp_json = json.loads(response.read().decode("utf-8"))
-                        raw_text = resp_json.get("response", "").strip()
+                        raw_text = (resp_json.get("response") or "").strip()
                         if raw_text:
-                            summary_line = raw_text.split("\n")[0].strip()
-                            if ":" in summary_line:
-                                summary_line = summary_line.split(":", 1)[1].strip()
-                            return {
-                                "success": True,
-                                "source": f"Ollama ({self.model})",
-                                "model": self.model,
-                                "assessment": raw_text,
-                                "summary": summary_line,
-                                "recommendations": recs,
-                                "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                                "trigger_reason": trigger_reason,
-                                "auto_triggered": auto_triggered,
-                            }
+                            return self._build_result(
+                                success=True,
+                                source=f"Ollama ({self.model})",
+                                model=self.model,
+                                assessment=raw_text,
+                                summary=_extract_summary(raw_text),
+                                recommendations=recs,
+                                trigger_reason=trigger_reason,
+                                auto_triggered=auto_triggered,
+                            )
                 raise ValueError("empty response")
             except (urllib.error.URLError, OSError, ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
                 logger.warning("Ollama diagnostics failed: %s", exc)
                 errors.append(inference_error("Ollama", exc))
 
+        if _is_aborted():
+            return _aborted()
+
         # 3. Resilient Rule-Engine Fallback
-        score_val = health_score.get("total_score", 100) if health_score else 100
-        status_text = health_score.get("status", "Normal") if health_score else "Normal"
-        cpu = metrics.get("cpu", {})
-        gpu = metrics.get("gpu", {})
+        hs = health_score or {}
+        raw_score = hs.get("total_score")
+        score_val = int(round(safe_float(raw_score, 100.0))) if raw_score is not None else 100
+        status_text = hs.get("status") or "Normal"
+        cpu = metrics.get("cpu") or {}
+        gpu = metrics.get("gpu") or {}
+        cpu_usage = safe_float(cpu.get("usage"))
+        gpu_usage = safe_float(gpu.get("usage"))
+        gpu_temp = safe_float(gpu.get("temperature"))
 
         if trigger_reason:
             summary = f"Triggered by {trigger_reason}. System health currently {score_val}/100 ({status_text})."
-            hypothesis = f"Incident triggered by {trigger_reason}. CPU load at {cpu.get('usage', 0):.1f}%, GPU load at {gpu.get('usage', 0):.0f}%, GPU temp at {gpu.get('temperature', 0):.0f}°C."
+            hypothesis = f"Incident triggered by {trigger_reason}. CPU load at {cpu_usage:.1f}%, GPU load at {gpu_usage:.0f}%, GPU temp at {gpu_temp:.0f}°C."
         else:
             summary = f"Workstation stability rated {score_val}/100 ({status_text}). Nominal operations."
-            hypothesis = f"Hardware metrics operating within threshold envelopes. CPU at {cpu.get('usage', 0):.1f}%, GPU at {gpu.get('usage', 0):.0f}%."
+            hypothesis = f"Hardware metrics operating within threshold envelopes. CPU at {cpu_usage:.1f}%, GPU at {gpu_usage:.0f}%."
 
         fallback_lines = [
             "Local AI unavailable. " + " ".join(errors),
@@ -254,17 +325,16 @@ class HardwareAnalyzer:
         for r in recs[:3]:
             fallback_lines.append(f"- {r}")
 
-        return {
-            "success": True,
-            "source": "Sentinel Heuristic Engine (Local Fallback)",
-            "model": "Rule-Based",
-            "assessment": "\n".join(fallback_lines),
-            "summary": summary,
-            "recommendations": recs,
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "trigger_reason": trigger_reason,
-            "auto_triggered": auto_triggered,
-        }
+        return self._build_result(
+            success=True,
+            source="Sentinel Heuristic Engine (Local Fallback)",
+            model="Rule-Based",
+            assessment="\n".join(fallback_lines),
+            summary=summary,
+            recommendations=recs,
+            trigger_reason=trigger_reason,
+            auto_triggered=auto_triggered,
+        )
 
 
 class DiagnosticsWorker(QThread):
@@ -300,6 +370,7 @@ class DiagnosticsWorker(QThread):
             health_score=self.health_score,
             trigger_reason=self.trigger_reason,
             auto_triggered=self.auto_triggered,
+            abort_check=lambda: self._abort,
         )
         if self._abort:
             return

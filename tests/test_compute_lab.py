@@ -201,3 +201,83 @@ def test_gpustat_json_shape_and_missing_probe_cache():
         assert gpu.get_gpu_info()["usage"] == 60
         assert gpu.get_gpu_info()["vram_total"] == 8 * 1024**2
         assert stub.GPUStatCollection.new_query.call_count == 1
+
+
+def test_settings_validate_rejects_non_dict_and_cleans_up_fd(tmp_path):
+    for bad in ([], None, "invalid", 123, {"thresholds": "not-a-dict"}):
+        with pytest.raises(ValueError):
+            validate(bad)
+
+    target = tmp_path / "settings.json"
+    with patch("core.settings.os.fdopen", side_effect=OSError("fdopen failed")), \
+         patch("core.settings.os.close") as mock_close:
+        with pytest.raises(OSError):
+            save_settings({}, target)
+        mock_close.assert_called_once()
+
+
+def test_compute_opencl_logic_error_matching_and_cleanup(capsys):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import numpy  # Preload before patch.dict(sys.modules) so C-extension isn't evicted
+    import core.compute as compute
+
+    class FakeLogicError(Exception):
+        pass
+
+    good_dev = SimpleNamespace(name="GeForce RTX 5070 Laptop GPU")
+    bad_platform = MagicMock()
+    bad_platform.get_devices.side_effect = FakeLogicError("DEVICE_NOT_FOUND")
+    good_platform = MagicMock()
+    good_platform.get_devices.return_value = [good_dev]
+
+    mock_src = MagicMock()
+    mock_dst = MagicMock()
+    mock_queue = MagicMock()
+    mock_ctx = MagicMock()
+
+    fake_cl = SimpleNamespace(
+        LogicError=FakeLogicError,
+        device_type=SimpleNamespace(GPU=1),
+        mem_flags=SimpleNamespace(READ_ONLY=1, COPY_HOST_PTR=2, WRITE_ONLY=4),
+        get_platforms=MagicMock(return_value=[bad_platform, good_platform]),
+        Context=MagicMock(return_value=mock_ctx),
+        CommandQueue=MagicMock(return_value=mock_queue),
+        Buffer=MagicMock(side_effect=[mock_src, mock_dst]),
+        Program=MagicMock(return_value=MagicMock(build=MagicMock(return_value=MagicMock()))),
+        Kernel=MagicMock(return_value=MagicMock()),
+        enqueue_copy=MagicMock(return_value=MagicMock()),
+    )
+    fake_cl.Program.return_value.build.return_value = MagicMock()
+
+    with patch.dict(sys.modules, {"pyopencl": fake_cl}), \
+         patch.dict(os.environ, {"SENTINEL_GPU_NAME": "NVIDIA GeForce RTX 5070"}):
+        step, name, unit = compute.gpu_step()
+    assert name == "GeForce RTX 5070 Laptop GPU"
+    assert unit == "M iterations/s"
+    step.close()
+    mock_src.release.assert_called_once()
+    mock_dst.release.assert_called_once()
+    mock_queue.release.assert_called_once()
+    mock_ctx.release.assert_called_once()
+
+    # get_platforms raising LogicError fails cleanly as RuntimeError
+    fake_cl.get_platforms.side_effect = FakeLogicError("PLATFORM_NOT_FOUND_KHR")
+    with patch.dict(sys.modules, {"pyopencl": fake_cl}):
+        with pytest.raises(RuntimeError, match="OpenCL platform query failed"):
+            compute.gpu_step()
+
+    # emit falls back to stdout when SENTINEL_COMPUTE_OUTPUT cannot be opened
+    with patch.dict(os.environ, {"SENTINEL_COMPUTE_OUTPUT": "/nonexistent_dir_xyz/out.jsonl"}), \
+         patch("builtins.open", side_effect=OSError("cannot open")):
+        compute.emit(event="error", message="fallback")
+    assert '"fallback"' in capsys.readouterr().out
+
+    # malformed args and zero-work guard emit JSON errors
+    assert compute._main(["cpu"]) == 1
+    assert '"error"' in capsys.readouterr().out
+    assert compute.run_worker("cpu", True, 50) == 1
+    assert '"error"' in capsys.readouterr().out
+    with patch("core.compute.cpu_step", return_value=(lambda: 0.0, "CPU", "MB/s")):
+        assert compute.run_worker("cpu", 1, 10) == 1
+    assert "zero work" in capsys.readouterr().out.lower()

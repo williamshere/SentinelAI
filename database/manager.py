@@ -2,11 +2,14 @@
 database/manager.py - SQLite telemetry and alert persistence manager.
 Supports CPU and GPU thermal/wattage metrics with automatic schema migration.
 """
+import logging
 import threading
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+logger = logging.getLogger("sentinel.database")
 
 try:
     from config import DATABASE_PATH, RETENTION_DAYS
@@ -45,6 +48,7 @@ class DatabaseManager:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         try:
+            conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
             conn.commit()
         except Exception:
@@ -69,6 +73,16 @@ class DatabaseManager:
                 self.db_path.rename(self.db_path.parent / corrupt_name)
             except OSError:
                 pass
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(f"{self.db_path}{suffix}")
+                if sidecar.exists():
+                    try:
+                        sidecar.rename(self.db_path.parent / f"{corrupt_name}{suffix}")
+                    except OSError:
+                        try:
+                            sidecar.unlink()
+                        except OSError:
+                            pass
             try:
                 self._create_schema()
             except sqlite3.Error as e2:
@@ -86,154 +100,176 @@ class DatabaseManager:
         """Create required tables, indexes, and perform non-destructive migrations."""
         with self._lock:
             # Initialization needs one connection for schema inspection and
-            # migration; close it explicitly once the schema is committed.
-            conn = sqlite3.connect(str(self.db_path), timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            cursor = conn.cursor()
+            # migration; close it explicitly once the schema is committed so
+            # Windows releases any file lock even on error.
+            with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA journal_mode=WAL;")
+                conn.execute("PRAGMA synchronous=NORMAL;")
+                cursor = conn.cursor()
 
-            # Baseline telemetry snapshots table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS telemetry_snapshots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    cpu_usage REAL NOT NULL,
-                    cpu_freq REAL,
-                    cpu_temp REAL,
-                    cpu_power_watts REAL,
-                    ram_percent REAL NOT NULL,
-                    ram_used_gb REAL NOT NULL,
-                    disk_percent REAL NOT NULL,
-                    gpu_usage REAL,
-                    gpu_temp REAL,
-                    gpu_power_watts REAL,
-                    gpu_vram_used_gb REAL
-                );
-            """)
+                # Baseline telemetry snapshots table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS telemetry_snapshots (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        cpu_usage REAL NOT NULL,
+                        cpu_freq REAL,
+                        cpu_temp REAL,
+                        cpu_power_watts REAL,
+                        ram_percent REAL NOT NULL,
+                        ram_used_gb REAL NOT NULL,
+                        disk_percent REAL NOT NULL,
+                        gpu_usage REAL,
+                        gpu_temp REAL,
+                        gpu_power_watts REAL,
+                        gpu_vram_used_gb REAL
+                    );
+                """)
 
-            # Non-destructive schema migration for existing databases
-            cursor.execute("PRAGMA table_info(telemetry_snapshots);")
-            existing_cols = {row["name"] for row in cursor.fetchall()}
+                # Non-destructive schema migration for existing databases
+                cursor.execute("PRAGMA table_info(telemetry_snapshots);")
+                existing_cols = {row["name"] for row in cursor.fetchall()}
 
-            if "cpu_temp" not in existing_cols:
-                try:
-                    cursor.execute("ALTER TABLE telemetry_snapshots ADD COLUMN cpu_temp REAL;")
-                except Exception:
-                    pass
+                for col_name, col_type in (("cpu_temp", "REAL"), ("cpu_power_watts", "REAL")):
+                    if col_name not in existing_cols:
+                        try:
+                            cursor.execute(f"ALTER TABLE telemetry_snapshots ADD COLUMN {col_name} {col_type};")
+                        except sqlite3.OperationalError as exc:
+                            if "duplicate column" not in str(exc).lower():
+                                logger.warning("Schema migration failed for %s: %s", col_name, exc)
+                                raise
 
-            if "cpu_power_watts" not in existing_cols:
-                try:
-                    cursor.execute("ALTER TABLE telemetry_snapshots ADD COLUMN cpu_power_watts REAL;")
-                except Exception:
-                    pass
+                # Index for fast rolling time-range lookups
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp 
+                    ON telemetry_snapshots(timestamp);
+                """)
 
-            # Index for fast rolling time-range lookups
-            cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp 
-                ON telemetry_snapshots(timestamp);
-            """)
+                # Alert event history table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS system_alerts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        alert_key TEXT NOT NULL,
+                        severity TEXT NOT NULL,
+                        message TEXT NOT NULL
+                    );
+                """)
 
-            # Alert event history table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS system_alerts (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    alert_key TEXT NOT NULL,
-                    severity TEXT NOT NULL,
-                    message TEXT NOT NULL
-                );
-            """)
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_alerts_timestamp 
+                    ON system_alerts(timestamp);
+                """)
 
-            cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_alerts_timestamp 
-                ON system_alerts(timestamp);
-            """)
+                # Gaming sessions table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS gaming_sessions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        game_title TEXT NOT NULL,
+                        process_name TEXT,
+                        start_time DATETIME NOT NULL,
+                        end_time DATETIME,
+                        duration_seconds INTEGER,
+                        avg_cpu_temp REAL,
+                        max_cpu_temp REAL,
+                        avg_gpu_temp REAL,
+                        max_gpu_temp REAL,
+                        avg_gpu_usage REAL,
+                        max_gpu_usage REAL,
+                        avg_cpu_usage REAL,
+                        max_cpu_usage REAL,
+                        avg_gpu_power_watts REAL,
+                        max_gpu_power_watts REAL,
+                        avg_cpu_power_watts REAL,
+                        max_cpu_power_watts REAL,
+                        throttle_incidents INTEGER DEFAULT 0,
+                        health_score_impact REAL DEFAULT 0.0
+                    );
+                """)
 
-            # Gaming sessions table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS gaming_sessions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    game_title TEXT NOT NULL,
-                    process_name TEXT,
-                    start_time DATETIME NOT NULL,
-                    end_time DATETIME,
-                    duration_seconds INTEGER,
-                    avg_cpu_temp REAL,
-                    max_cpu_temp REAL,
-                    avg_gpu_temp REAL,
-                    max_gpu_temp REAL,
-                    avg_gpu_usage REAL,
-                    max_gpu_usage REAL,
-                    avg_cpu_usage REAL,
-                    max_cpu_usage REAL,
-                    avg_gpu_power_watts REAL,
-                    max_gpu_power_watts REAL,
-                    avg_cpu_power_watts REAL,
-                    max_cpu_power_watts REAL,
-                    throttle_incidents INTEGER DEFAULT 0,
-                    health_score_impact REAL DEFAULT 0.0
-                );
-            """)
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_gaming_sessions_start 
+                    ON gaming_sessions(start_time);
+                """)
 
-            cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_gaming_sessions_start 
-                ON gaming_sessions(start_time);
-            """)
+                # Hardware wear baselines table
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS hardware_baselines (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        component TEXT NOT NULL,
+                        period_days INTEGER NOT NULL,
+                        avg_thermal_resistance REAL,
+                        median_temp_at_high_load REAL,
+                        hotspot_delta REAL,
+                        daily_tbw_gigabytes REAL,
+                        sample_count INTEGER NOT NULL
+                    );
+                """)
 
-            # Hardware wear baselines table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS hardware_baselines (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    component TEXT NOT NULL,
-                    period_days INTEGER NOT NULL,
-                    avg_thermal_resistance REAL,
-                    median_temp_at_high_load REAL,
-                    hotspot_delta REAL,
-                    daily_tbw_gigabytes REAL,
-                    sample_count INTEGER NOT NULL
-                );
-            """)
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_hardware_baselines_ts
+                    ON hardware_baselines(timestamp);
+                """)
 
-            cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_hardware_baselines_ts
-                ON hardware_baselines(timestamp);
-            """)
+                # Predictive maintenance events
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS predictive_maintenance_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        category TEXT NOT NULL,
+                        severity TEXT NOT NULL,
+                        degradation_percent REAL,
+                        estimated_days_to_maintenance INTEGER,
+                        recommended_action TEXT NOT NULL
+                    );
+                """)
 
-            # Predictive maintenance events
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS predictive_maintenance_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
-                    category TEXT NOT NULL,
-                    severity TEXT NOT NULL,
-                    degradation_percent REAL,
-                    estimated_days_to_maintenance INTEGER,
-                    recommended_action TEXT NOT NULL
-                );
-            """)
+                cursor.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_predictive_events_ts
+                    ON predictive_maintenance_events(timestamp);
+                """)
 
-            cursor.execute("""
-                CREATE INDEX IF NOT EXISTS idx_predictive_events_ts
-                ON predictive_maintenance_events(timestamp);
-            """)
+                conn.commit()
 
-            conn.commit()
-            conn.close()
+    @staticmethod
+    def _opt_float(value) -> float | None:
+        if value is None:
+            return None
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _req_float(cls, value, default: float = 0.0) -> float:
+        parsed = cls._opt_float(value)
+        return default if parsed is None else parsed
 
     def insert_snapshot(self, metrics: dict) -> int:
         """
         Record a unified hardware snapshot.
         Returns the row ID of the inserted snapshot.
         """
-        cpu = metrics.get("cpu", {})
-        ram = metrics.get("ram", {})
-        disk = metrics.get("disk", {})
-        gpu = metrics.get("gpu", {})
+        metrics = metrics if isinstance(metrics, dict) else {}
+        cpu = metrics.get("cpu") or {}
+        ram = metrics.get("ram") or {}
+        disk = metrics.get("disk") or {}
+        gpu = metrics.get("gpu") or {}
 
-        ram_used_gb = round(ram.get("used", 0) / (1024 ** 3), 2)
-        gpu_vram_gb = round(gpu.get("vram_used", 0) / (1024 ** 3), 2)
+        ram_used_gb = round(self._req_float(ram.get("used"), 0.0) / (1024 ** 3), 2)
+        gpu_available = bool(gpu.get("available"))
+        gpu_vram_gb = round(self._req_float(gpu.get("vram_used"), 0.0) / (1024 ** 3), 2) if gpu_available else 0.0
+
+        raw_cpu_temp = self._opt_float(cpu.get("temperature"))
+        if cpu.get("temp_available") is False or raw_cpu_temp is None or raw_cpu_temp <= 0.0:
+            cpu_temp = None
+        else:
+            cpu_temp = raw_cpu_temp
+
+        raw_gpu_temp = self._opt_float(gpu.get("temperature")) if gpu_available else None
+        gpu_temp = None if (raw_gpu_temp is None or raw_gpu_temp <= 0.0) else raw_gpu_temp
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -244,16 +280,16 @@ class DatabaseManager:
                     gpu_usage, gpu_temp, gpu_power_watts, gpu_vram_used_gb
                 ) VALUES (CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
-                float(cpu.get("usage", 0.0)),
-                float(cpu.get("frequency", 0.0)),
-                float(cpu.get("temperature", 0.0) or 0.0),
-                float(cpu.get("power_watts", 0.0) or 0.0),
-                float(ram.get("percent", 0.0)),
+                self._req_float(cpu.get("usage"), 0.0),
+                self._opt_float(cpu.get("frequency", 0.0)),
+                cpu_temp,
+                self._opt_float(cpu.get("power_watts")),
+                self._req_float(ram.get("percent"), 0.0),
                 ram_used_gb,
-                float(disk.get("percent", 0.0)),
-                float(gpu.get("usage", 0.0)) if gpu.get("available") else 0.0,
-                float(gpu.get("temperature", 0.0)) if gpu.get("available") else 0.0,
-                float(gpu.get("power_watts", 0.0)) if gpu.get("available") else 0.0,
+                self._req_float(disk.get("percent"), 0.0),
+                self._opt_float(gpu.get("usage")) if gpu_available else None,
+                gpu_temp,
+                self._opt_float(gpu.get("power_watts")) if gpu_available else None,
                 gpu_vram_gb,
             ))
             conn.commit()
@@ -281,7 +317,7 @@ class DatabaseManager:
                        gpu_usage, gpu_temp, gpu_power_watts, gpu_vram_used_gb
                 FROM telemetry_snapshots
                 WHERE timestamp >= ?
-                ORDER BY timestamp ASC;
+                ORDER BY timestamp ASC, id ASC;
             """, (cutoff.strftime("%Y-%m-%d %H:%M:%S"),))
             return [dict(row) for row in cursor.fetchall()]
 
@@ -292,7 +328,7 @@ class DatabaseManager:
             cursor.execute("""
                 SELECT timestamp, alert_key, severity, message
                 FROM system_alerts
-                ORDER BY timestamp DESC
+                ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
             """, (limit,))
             return [dict(row) for row in cursor.fetchall()]
@@ -379,7 +415,7 @@ class DatabaseManager:
                        avg_gpu_power_watts, max_gpu_power_watts,
                        throttle_incidents, health_score_impact
                 FROM gaming_sessions
-                ORDER BY start_time DESC
+                ORDER BY start_time DESC, id DESC
                 LIMIT ?;
             """, (limit,))
             return [dict(row) for row in cursor.fetchall()]
@@ -426,7 +462,7 @@ class DatabaseManager:
             cursor.execute("""
                 SELECT * FROM hardware_baselines
                 WHERE component = ?
-                ORDER BY timestamp DESC
+                ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
             """, (component, limit))
             return [dict(row) for row in cursor.fetchall()]
@@ -460,7 +496,7 @@ class DatabaseManager:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT * FROM predictive_maintenance_events
-                ORDER BY timestamp DESC
+                ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
             """, (limit,))
             return [dict(row) for row in cursor.fetchall()]
@@ -476,15 +512,17 @@ class DatabaseManager:
         Downsampled to at most max_points equal-width time buckets (bucket
         averages) so a 7-day range stays cheap to render.
         """
+        if max_points < 1:
+            raise ValueError(f"max_points must be >= 1, got {max_points!r}")
         column = self._history_column(metric)
-        end = datetime.now(timezone.utc)
+        end = datetime.now(timezone.utc).replace(microsecond=0)
         start = end - timedelta(hours=float(hours))
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 f"SELECT timestamp, {column} FROM telemetry_snapshots "
                 "WHERE timestamp >= ? AND timestamp <= ? AND "
-                f"{column} IS NOT NULL ORDER BY timestamp ASC;",
+                f"{column} IS NOT NULL ORDER BY timestamp ASC, id ASC;",
                 (start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")),
             )
             rows = [(r["timestamp"], float(r[column])) for r in cursor.fetchall()]
@@ -500,7 +538,7 @@ class DatabaseManager:
                 t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
             except (TypeError, ValueError):
                 continue
-            idx = min(int((t - start).total_seconds() // bucket_seconds), max_points - 1)
+            idx = max(0, min(int((t - start).total_seconds() // bucket_seconds), max_points - 1))
             buckets.setdefault(idx, []).append(value)
         series = []
         for idx in sorted(buckets):
@@ -534,7 +572,7 @@ class DatabaseManager:
                 "SELECT timestamp, cpu_usage, cpu_freq, cpu_temp, cpu_power_watts, "
                 "ram_percent, ram_used_gb, disk_percent, gpu_usage, gpu_temp, "
                 "gpu_power_watts, gpu_vram_used_gb FROM telemetry_snapshots "
-                "WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC;",
+                "WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC, id ASC;",
                 (start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")),
             )
             return [dict(r) for r in cursor.fetchall()]
@@ -547,7 +585,7 @@ class DatabaseManager:
                 "SELECT id, game_title, process_name, start_time, end_time, "
                 "duration_seconds FROM gaming_sessions "
                 "WHERE start_time <= ? AND (end_time IS NULL OR end_time >= ?) "
-                "ORDER BY start_time ASC;",
+                "ORDER BY start_time ASC, id ASC;",
                 (end.strftime("%Y-%m-%d %H:%M:%S"), start.strftime("%Y-%m-%d %H:%M:%S")),
             )
             return [dict(r) for r in cursor.fetchall()]

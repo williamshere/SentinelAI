@@ -149,6 +149,74 @@ class TestGameMode(unittest.TestCase):
         alert.evaluate("cpu_temp", 85.0, warn_threshold=80.0, crit_threshold=90.0)
         self.assertEqual(len(notification_calls), 0)
 
+    def test_pid_reuse_detected_and_ends_session_during_scan_cooldown(self):
+        import time as _time
+        self.manager._start_session("Overwatch 2", "overwatch.exe")
+        self.manager.active_pid = 9999
+        self.manager._last_full_scan_time = _time.time()
+
+        mock_psutil = MagicMock()
+        mock_psutil.STATUS_ZOMBIE = "zombie"
+        mock_psutil.NoSuchProcess = type("NoSuchProcess", (Exception,), {})
+        mock_psutil.AccessDenied = type("AccessDenied", (Exception,), {})
+        mock_psutil.ZombieProcess = type("ZombieProcess", (Exception,), {})
+        mock_psutil.pid_exists.return_value = True
+        reused_proc = MagicMock()
+        reused_proc.is_running.return_value = True
+        reused_proc.status.return_value = "running"
+        reused_proc.name.return_value = "notepad.exe"
+        mock_psutil.Process.return_value = reused_proc
+        mock_psutil.process_iter.return_value = []
+
+        with patch.dict(sys.modules, {"psutil": mock_psutil}), \
+             patch("os.name", "posix"):
+            active = self.manager.poll_detection()
+
+        self.assertFalse(active)
+        self.assertFalse(self.manager.is_active)
+        self.assertIsNone(self.manager.active_pid)
+        mock_psutil.process_iter.assert_called_once()
+
+    def test_tracked_pid_exit_during_cooldown_does_not_return_stale_true(self):
+        import time as _time
+        self.manager._start_session("Overwatch 2", "overwatch.exe")
+        self.manager.active_pid = 8888
+        self.manager._last_full_scan_time = _time.time()
+
+        mock_psutil = MagicMock()
+        mock_psutil.STATUS_ZOMBIE = "zombie"
+        mock_psutil.NoSuchProcess = type("NoSuchProcess", (Exception,), {})
+        mock_psutil.AccessDenied = type("AccessDenied", (Exception,), {})
+        mock_psutil.ZombieProcess = type("ZombieProcess", (Exception,), {})
+        mock_psutil.pid_exists.return_value = False
+        mock_psutil.process_iter.return_value = []
+
+        with patch.dict(sys.modules, {"psutil": mock_psutil}), \
+             patch("os.name", "posix"):
+            found, title, proc = self.manager.check_running_games()
+
+        self.assertFalse(found)
+        self.assertIsNone(title)
+        self.assertIsNone(proc)
+        self.assertIsNone(self.manager.active_pid)
+
+    def test_sample_telemetry_handles_none_cpu_gpu_and_session_id_reset(self):
+        import datetime as _dt
+        self.manager._start_session("Overwatch 2", "overwatch.exe")
+        self.assertEqual(self.manager.session_id, 42)
+        self.manager.sample_telemetry({"cpu": None, "gpu": None})
+        self.assertEqual(len(self.manager.samples), 1)
+        # Future session start with DB failure must reset stale session_id
+        self.manager.session_start_time = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=30)
+        summary = self.manager._end_session()
+        self.assertEqual(summary.duration_seconds, 0)
+        self.assertIsNone(self.manager.active_pid)
+
+        self.manager.session_id = 99
+        self.mock_db.start_gaming_session.side_effect = RuntimeError("db offline")
+        self.manager._start_session("Valorant", "valorant.exe")
+        self.assertIsNone(self.manager.session_id)
+
 
 if __name__ == "__main__":
     unittest.main()

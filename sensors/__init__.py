@@ -1,11 +1,12 @@
 """
-sensors package - Hardware sensor telemetry collection for CPU, GPU, RAM, Disk, and Storage Health.
+sensors package - Hardware sensor telemetry collection for CPU, GPU, RAM, Disk, Network, Processes, and Storage Health.
 """
 from .cpu import get_cpu_info, is_admin
 from .gpu import get_gpu_info
 from .ram import get_ram_info
 from .disk import get_disk_info
 from .network import get_network_info
+from .processes import get_process_info
 
 try:
     from .storage_health import get_storage_health
@@ -32,6 +33,7 @@ __all__ = [
     "get_ram_info",
     "get_disk_info",
     "get_network_info",
+    "get_process_info",
     "get_storage_health",
     "is_admin",
 ]

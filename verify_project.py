@@ -27,6 +27,7 @@ CORE_PROJECT_MANIFEST = {
         "ai/analyzer.py",
         "ai/chat_engine.py",
         "ai/health.py",
+        "ai/llm.py",
         "ai/predictive.py",
         "ai/prompts.py",
         "ai/recommendations.py",
@@ -34,8 +35,10 @@ CORE_PROJECT_MANIFEST = {
     "Core Subsystems (core/)": [
         "core/__init__.py",
         "core/autostart.py",
+        "core/compute.py",
         "core/driver_manager.py",
         "core/game_mode.py",
+        "core/settings.py",
         "core/utilities.py",
     ],
     "Database (database/)": [
@@ -57,10 +60,13 @@ CORE_PROJECT_MANIFEST = {
         "ui/alert_manager.py",
         "ui/chart_widget.py",
         "ui/dashboard.py",
+        "ui/preferences.py",
+        "ui/stress_lab.py",
         "ui/theme.py",
     ],
     "Assets & Documentation": [
         "assets/sentinel.ico",
+        "docs/COMPUTE_LAB.md",
         "docs/PACKAGING_GUIDE.md",
         "docs/security_ideas.md",
     ],
@@ -68,13 +74,21 @@ CORE_PROJECT_MANIFEST = {
 
 REQUIRED_MODULES = [
     ("PySide6", "PySide6", "GUI and Qt6 framework"),
-    ("pynvml", "pynvml", "NVIDIA RTX 5070 GPU telemetry"),
+    ("pynvml", "nvidia-ml-py", "NVIDIA GPU telemetry"),
+    ("gpustat", "gpustat", "NVIDIA GPU fallback telemetry"),
     ("psutil", "psutil", "Process and system memory metrics"),
-    ("wmi", "wmi", "Windows Hardware WMI sensor queries"),
-    ("win32api", "pywin32", "Windows Win32 native APIs"),
-    ("win32com", "pywin32", "Windows COM automation"),
-    ("pythoncom", "pywin32", "COM threading apartments"),
     ("sqlite3", "sqlite3", "Standard SQLite persistence"),
+]
+
+if os.name == "nt":
+    REQUIRED_MODULES.extend([
+        ("wmi", "wmi", "Windows Hardware WMI sensor queries"),
+        ("win32api", "pywin32", "Windows Win32 native APIs"),
+        ("win32com", "pywin32", "Windows COM automation"),
+        ("pythoncom", "pywin32", "COM threading apartments"),
+    ])
+
+OPTIONAL_BUILD_MODULES = [
     ("PyInstaller", "pyinstaller", "Standalone Windows .exe builder"),
     ("PIL", "Pillow", "Native application icon compiler"),
 ]
@@ -119,7 +133,7 @@ def check_environment():
 
 def check_files():
     print_banner("2. Project Directory File Integrity Audit")
-    root = Path.cwd()
+    root = Path(__file__).resolve().parent
     all_ok = True
     missing_files = []
 
@@ -155,6 +169,13 @@ def check_dependencies():
             if pip_name not in missing_pkgs:
                 missing_pkgs.append(pip_name)
 
+    for import_name, pip_name, description in OPTIONAL_BUILD_MODULES:
+        try:
+            __import__(import_name)
+            print(f" [INSTALLED] {import_name:<14} ({description}, build-only)")
+        except ImportError:
+            print(f" [OPTIONAL]  {import_name:<14} -> Optional build tool: pip install {pip_name} ({description})")
+
     return missing_pkgs
 
 
@@ -187,7 +208,10 @@ def main():
     if files_ok and not missing_pkgs:
         print("\n [READY] Your environment is verified. You can launch Sentinel AI using:")
         print("     python app.py")
+        return 0
+
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

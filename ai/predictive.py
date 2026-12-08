@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import Any
+from .llm import optional_float, safe_float
 
 logger = logging.getLogger("sentinel.predictive")
 
@@ -18,6 +19,7 @@ AIO_360_NOMINAL_THETA = 0.21
 AIO_360_WARNING_THETA = 0.29
 AIO_360_CRITICAL_THETA = 0.38
 GPU_HOTSPOT_NOMINAL_DELTA = 13.0
+GPU_HOTSPOT_OPTIMAL_DELTA = GPU_HOTSPOT_NOMINAL_DELTA + 2.0
 GPU_HOTSPOT_WARNING_DELTA = 19.0
 GPU_HOTSPOT_CRITICAL_DELTA = 24.0
 
@@ -43,7 +45,7 @@ class PredictiveEngine:
     """
 
     def __init__(self, ambient_c: float = 24.0):
-        self.ambient_c = ambient_c
+        self.ambient_c = safe_float(ambient_c, 24.0)
 
     def calculate_thermal_resistance(
         self,
@@ -53,14 +55,14 @@ class PredictiveEngine:
     ) -> float:
         """
         Calculates specific thermal resistance theta = (Temp - Ambient) / Power in °C/W.
-        Requires sustained power dissipation (> 35W) to avoid idle noise.
+        Requires sustained power dissipation (>= 30W) to avoid idle noise.
         """
-        amb = ambient_c if ambient_c is not None else self.ambient_c
-        pwr = max(1.0, float(power_watts or 0.0))
-        temp = float(temp_c or 0.0)
+        amb = safe_float(ambient_c, self.ambient_c) if ambient_c is not None else self.ambient_c
+        pwr = optional_float(power_watts)
+        temp = optional_float(temp_c)
 
-        if pwr < 30.0 or temp <= amb:
-            # During low power states, return nominal calibrated baseline
+        if pwr is None or temp is None or pwr < 30.0 or temp <= amb:
+            # During low power or invalid sensor states, return nominal calibrated baseline
             return AIO_360_NOMINAL_THETA
 
         theta = (temp - amb) / pwr
@@ -94,12 +96,13 @@ class PredictiveEngine:
         """
         Evaluates GPU die-to-junction hotspot delta for thermal paste pump-out.
         """
-        edge = float(edge_temp or 0.0)
+        edge = safe_float(edge_temp)
+        hotspot_val = optional_float(hotspot_temp)
         # If hotspot sensor is unavailable, model standard edge-to-junction spread
-        hotspot = float(hotspot_temp) if hotspot_temp is not None and hotspot_temp > edge else edge + 12.5
+        hotspot = hotspot_val if (hotspot_val is not None and hotspot_val > 0 and hotspot_val >= edge) else edge + 12.5
         delta = round(hotspot - edge, 1)
 
-        if delta <= GPU_HOTSPOT_NOMINAL_DELTA + 2.0:
+        if delta <= GPU_HOTSPOT_OPTIMAL_DELTA:
             status = "Optimal Die Contact"
         elif delta <= GPU_HOTSPOT_WARNING_DELTA:
             status = "Normal Junction Spread"
@@ -120,12 +123,20 @@ class PredictiveEngine:
         Roughly estimates years remaining from wear percent and generic TBW/write
         assumptions. Set rated_tbw and daily_write_gb for the specific drive/use.
         """
-        if wear_percent is None or rated_tbw <= 0 or daily_write_gb <= 0:
+        if wear_percent is None:
             return None, "Unavailable (SMART wear data required)"
 
-        wear = max(0.0, min(100.0, float(wear_percent)))
-        remaining_tbw = max(0.0, rated_tbw * (1.0 - (wear / 100.0)))
-        daily_tb = daily_write_gb / 1024.0
+        wear = optional_float(wear_percent)
+        if wear is None or wear < 0.0 or wear > 100.0:
+            return None, "Unavailable (invalid SMART wear percentage)"
+
+        tbw = optional_float(rated_tbw)
+        daily_gb = optional_float(daily_write_gb)
+        if tbw is None or tbw <= 0.0 or daily_gb is None or daily_gb <= 0.0:
+            return None, "Unavailable (invalid SSD endurance or write-rate assumptions)"
+
+        remaining_tbw = max(0.0, tbw * (1.0 - (wear / 100.0)))
+        daily_tb = daily_gb / 1024.0
         days_left = remaining_tbw / daily_tb
         years_left = round(days_left / 365.25, 1)
 
@@ -148,12 +159,12 @@ class PredictiveEngine:
         """
         Runs comprehensive predictive diagnostic synthesis across CPU, GPU, and Storage.
         """
-        cpu = metrics.get("cpu", {})
-        gpu = metrics.get("gpu", {})
+        cpu = metrics.get("cpu") or {}
+        gpu = metrics.get("gpu") or {}
 
-        cpu_temp = float(cpu.get("temperature") or 0.0)
-        cpu_pwr = float(cpu.get("power_watts") or 0.0)
-        gpu_temp = float(gpu.get("temperature") or 0.0)
+        cpu_temp = safe_float(cpu.get("temperature"))
+        cpu_pwr = safe_float(cpu.get("power_watts"))
+        gpu_temp = safe_float(gpu.get("temperature"))
 
         # Estimates and idle readings cannot establish cooler health.
         measured_cpu = (cpu_temp > self.ambient_c and cpu_pwr >= 30
@@ -167,8 +178,8 @@ class PredictiveEngine:
             theta = cooling_eff = None
             cpu_status = "Unavailable (measured temperature and sustained package power required)"
 
-        hotspot = gpu.get("hotspot_temperature")
-        if gpu_temp > 0 and hotspot is not None and hotspot > gpu_temp:
+        hotspot = optional_float(gpu.get("hotspot_temperature"))
+        if gpu_temp > 0 and hotspot is not None and hotspot > 0 and hotspot >= gpu_temp:
             gpu_hotspot_delta, gpu_status = self.evaluate_gpu_hotspot(gpu_temp, hotspot)
         else:
             gpu_hotspot_delta = None
@@ -178,8 +189,8 @@ class PredictiveEngine:
         sh = storage_health or {}
 
         storage_available = bool(sh.get("available", False))
-        wear_pct = sh.get("wear_percent") if storage_available else None
-        ssd_health = sh.get("health_percent") if storage_available else None
+        wear_pct = optional_float(sh.get("wear_percent")) if storage_available else None
+        ssd_health = optional_float(sh.get("health_percent")) if storage_available else None
         ssd_years, ssd_status = self.project_ssd_lifespan(wear_pct)
         lifespan_text = (
             f"~{ssd_years:.1f} years"
@@ -199,7 +210,7 @@ class PredictiveEngine:
         if gpu_hotspot_delta is not None and gpu_hotspot_delta > GPU_HOTSPOT_WARNING_DELTA:
             recs.append("GPU hotspot spread is elevated; compare against the GPU manufacturer's limits and monitor under load.")
 
-        if wear_pct is not None and wear_pct > 70.0:
+        if wear_pct is not None and 70.0 < wear_pct <= 100.0:
             recs.append("Storage wear is elevated. Verify the drive's SMART reserve data and maintain a current backup.")
         if ssd_years is None:
             recs.append(f"Storage lifespan estimate unavailable: {ssd_status}.")
@@ -217,7 +228,12 @@ class PredictiveEngine:
                 if ssd_years is None
                 else "Storage lifespan uses generic assumptions."
             )
-        elif cooling_eff >= 90.0 and gpu_hotspot_delta is not None and gpu_hotspot_delta <= GPU_HOTSPOT_NOMINAL_DELTA + 3.0 and wear_pct is not None:
+        elif (
+            cooling_eff >= 90.0
+            and gpu_hotspot_delta is not None
+            and gpu_hotspot_delta <= GPU_HOTSPOT_OPTIMAL_DELTA
+            and ssd_years is not None
+        ):
             advisory = (
                 f"Thermal readings are within generic reference ranges ({cooling_eff}% reference efficiency, "
                 f"θ = {theta:.2f}°C/W). GPU hotspot spread is within the reference range. "

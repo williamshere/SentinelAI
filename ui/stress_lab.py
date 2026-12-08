@@ -1,8 +1,12 @@
 """Live, bounded CPU/GPU compute lab with thermal supervision and export."""
 import json
 import math
+import shutil
 import sys
+import tempfile
 import time
+import uuid
+import weakref
 from datetime import datetime
 from pathlib import Path
 
@@ -26,6 +30,7 @@ class StressLab(QWidget):
             QProgressBar::chunk { background: #0891b2; }
         """)
         self.settings = settings
+        self.active_settings = dict(settings)
         self.processes = []
         self.metrics = {}
         self.last_sample = 0.0
@@ -36,6 +41,10 @@ class StressLab(QWidget):
         self.output_offsets = {}
         self.process_kinds = {}
         self.ipc_dir = QTemporaryDir()
+        self._fallback_ipc_dir: str | None = None
+        self._ipc_finalizer = None
+        if not self.ipc_dir.isValid():
+            self._ensure_ipc_dir()
         self.rates = {}
         self.completed = set()
         layout = QVBoxLayout(self)
@@ -87,8 +96,31 @@ class StressLab(QWidget):
         self.timer.timeout.connect(self.tick)
         self.apply_settings(settings)
 
+    def _ensure_ipc_dir(self) -> Path:
+        if self.ipc_dir.isValid():
+            return Path(self.ipc_dir.path())
+        if not self._fallback_ipc_dir or not Path(self._fallback_ipc_dir).exists():
+            self._fallback_ipc_dir = tempfile.mkdtemp(prefix="sentinel-compute-")
+            self._ipc_finalizer = weakref.finalize(self, shutil.rmtree, self._fallback_ipc_dir, True)
+        return Path(self._fallback_ipc_dir)
+
+    def _cleanup_fallback_ipc_dir(self):
+        if self._ipc_finalizer is not None and self._ipc_finalizer.alive:
+            self._ipc_finalizer()
+        elif self._fallback_ipc_dir:
+            shutil.rmtree(self._fallback_ipc_dir, ignore_errors=True)
+        self._fallback_ipc_dir = None
+        self._ipc_finalizer = None
+
+    def closeEvent(self, event):
+        self.stop("Stopped on window close")
+        self._cleanup_fallback_ipc_dir()
+        super().closeEvent(event)
+
     def apply_settings(self, settings):
         self.settings = settings
+        if not self.running:
+            self.active_settings = dict(settings)
         self.config_label.setText(
             f"Next test: {settings['stress_seconds']}s • {settings['stress_workers']} CPU workers • "
             f"{settings['stress_load']}% duty cycle • Stop: CPU {settings['cpu_limit']}°C / GPU {settings['gpu_limit']}°C"
@@ -110,10 +142,13 @@ class StressLab(QWidget):
                 if isinstance(sampled_at, (int, float)) and math.isfinite(sampled_at)
                 else float("inf")
             )
-            if (
-                sample_age < 0
-                or sample_age > self.settings["refresh_ms"] / 1000
-            ):
+            refresh_s = self.active_settings["refresh_ms"] / 1000.0
+            max_age = (
+                max(refresh_s + 5.0, 7.5)
+                if (data.get("is_cached") or data.get("source") == "gpustat")
+                else max(refresh_s * 1.5, 2.5)
+            )
+            if sample_age < 0 or sample_age > max_age:
                 return None
         return float(value)
 
@@ -124,7 +159,12 @@ class StressLab(QWidget):
         for kind in ("cpu", "gpu"):
             data = metrics.get(kind, {})
             temp = self.temperature(kind)
-            usage = data.get("usage", 0)
+            try:
+                usage = float(data.get("usage") or 0.0)
+                if not math.isfinite(usage):
+                    usage = 0.0
+            except (TypeError, ValueError):
+                usage = 0.0
             temp_text = f"{temp:.1f}°C measured" if temp is not None else "temperature unavailable"
             texts.append(f"{kind.upper()} {usage:.1f}% • {temp_text}")
             if self.running and kind in self.kinds:
@@ -185,13 +225,16 @@ class StressLab(QWidget):
         self.target.setEnabled(False)
         self.allow_unmonitored.setEnabled(False)
         self.status.setText("Starting verified compute workers…")
+        ipc_root = self._ensure_ipc_dir()
+        idx = 0
         for kind in self.kinds:
-            count = self.settings["stress_workers"] if kind == "cpu" else 1
+            count = self.active_settings["stress_workers"] if kind == "cpu" else 1
             for _ in range(count):
                 process = QProcess(self)
                 self.processes.append(process)
                 self.buffers[process] = b""
-                path = str(Path(self.ipc_dir.path()) / f"worker-{time.monotonic_ns()}.jsonl")
+                path = str(ipc_root / f"worker-{idx}-{uuid.uuid4().hex}.jsonl")
+                idx += 1
                 self.process_kinds[process] = kind
                 self.output_paths[process] = path
                 self.output_offsets[process] = 0
@@ -206,7 +249,7 @@ class StressLab(QWidget):
                 process.finished.connect(lambda code, state, p=process: self.finished(p, code))
                 process.errorOccurred.connect(lambda error, p=process: self.process_error(p))
                 args = [] if getattr(sys, "frozen", False) else [str(Path(__file__).resolve().parents[1] / "app.py")]
-                args += ["--compute-worker", kind, str(self.settings["stress_seconds"]), str(self.settings["stress_load"])]
+                args += ["--compute-worker", kind, str(self.active_settings["stress_seconds"]), str(self.active_settings["stress_load"])]
                 process.start(sys.executable, args)
         self.timer.start()
 
@@ -315,6 +358,8 @@ class StressLab(QWidget):
         self.output_paths.clear()
         self.output_offsets.clear()
         self.process_kinds.clear()
+        self.rates.clear()
+        self.completed.clear()
 
     def export(self):
         if not self.report:
