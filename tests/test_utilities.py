@@ -64,6 +64,48 @@ class TestUtilities(unittest.TestCase):
             self.assertTrue(relaunch_as_admin())
         self.assertEqual(shell.call_args.args[3], '--option "two words"')
 
+    def test_relaunch_as_admin_failure_paths_and_empty_argv(self):
+        from ctypes import wintypes
+
+        shell_fail = MagicMock(return_value=5)  # SE_ERR_ACCESSDENIED (<= 32)
+        with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell_fail)), create=True), \
+             patch.object(sys, "argv", ["app.py"]), \
+             patch.object(sys, "frozen", False, create=True):
+            self.assertFalse(relaunch_as_admin())
+            self.assertEqual(shell_fail.restype, wintypes.HINSTANCE)
+
+        shell_ok = MagicMock(return_value=33)
+        with patch("core.utilities.os.name", "nt"), \
+             patch("core.utilities.ctypes.windll", MagicMock(shell32=MagicMock(ShellExecuteW=shell_ok)), create=True), \
+             patch.object(sys, "argv", []), \
+             patch.object(sys, "frozen", False, create=True):
+            self.assertFalse(relaunch_as_admin())
+            shell_ok.assert_not_called()
+
+    def test_clean_disk_temp_skips_reparse_points(self):
+        import stat
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            reparse_file = Path(tmp) / "junction.tmp"
+            reparse_file.write_bytes(b"data")
+            fake_stat = MagicMock(
+                st_mode=stat.S_IFREG | 0o644,
+                st_mtime=0.0,
+                st_size=4,
+                st_file_attributes=getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400),
+            )
+            fake_item = MagicMock()
+            fake_item.lstat.return_value = fake_stat
+            fake_path = MagicMock()
+            fake_path.exists.return_value = True
+            fake_path.glob.return_value = [fake_item]
+            with patch("core.utilities.Path", return_value=fake_path):
+                ok, _, freed = clean_disk_temp()
+            self.assertTrue(ok)
+            self.assertEqual(freed, 0.0)
+            fake_item.unlink.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

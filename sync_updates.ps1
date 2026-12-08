@@ -16,14 +16,21 @@ Write-Host "             Sentinel AI - Local Update & Build Manager             
 Write-Host "=====================================================================" -ForegroundColor Cyan
 Write-Host "Project Directory: $ProjectRoot" -ForegroundColor Gray
 
-# 1. Detect Python 3.13 Virtual Environment
-$VenvPython = Join-Path $ProjectRoot ".venv313\Scripts\python.exe"
-if (-not (Test-Path $VenvPython)) {
-    $VenvPython = Join-Path $ProjectRoot ".venv\Scripts\python.exe"
+# 1. Detect supported Virtual Environment (.venv313, .venv, pyside6_env)
+$VenvPython = $null
+foreach ($Candidate in @(
+    (Join-Path $ProjectRoot ".venv313\Scripts\python.exe"),
+    (Join-Path $ProjectRoot ".venv\Scripts\python.exe"),
+    (Join-Path $ProjectRoot "pyside6_env\Scripts\python.exe")
+)) {
+    if (Test-Path $Candidate) {
+        $VenvPython = $Candidate
+        break
+    }
 }
 
-if (-not (Test-Path $VenvPython)) {
-    Write-Host "[!] Local virtual environment not found in .venv313 or .venv." -ForegroundColor Yellow
+if (-not $VenvPython) {
+    Write-Host "[!] Local virtual environment not found in .venv313, .venv, or pyside6_env." -ForegroundColor Yellow
     Write-Host "[*] Checking system Python..." -ForegroundColor Gray
     $VenvPython = (Get-Command python -ErrorAction SilentlyContinue).Source
     if (-not $VenvPython) {
@@ -32,19 +39,28 @@ if (-not (Test-Path $VenvPython)) {
     }
 }
 
-$PyVer = & $VenvPython --version 2>&1
+$PyVer = & $VenvPython -c "import sys; print(f'Python {sys.version.split()[0]}')"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "[ERROR] Failed to query Python version from $VenvPython" -ForegroundColor Red
+    exit $LASTEXITCODE
+}
 Write-Host "[OK] Using Python: $VenvPython ($PyVer)" -ForegroundColor Green
 
-# 2. Verify Key Updated Files
+# 2. Verify Key Project Files
 $RequiredFiles = @(
+    "app.py",
+    "config.py",
+    "sentinel.spec",
+    "build_exe.py",
+    "build_windows_exe.bat",
+    "core\compute.py",
+    "core\settings.py",
     "sensors\cpu.py",
     "ui\dashboard.py",
-    "tests\test_sensors.py",
-    "build_exe.py",
-    "build_windows_exe.bat"
+    "tests\test_sensors.py"
 )
 
-Write-Host "`n[*] Verifying updated project files..." -ForegroundColor Cyan
+Write-Host "`n[*] Verifying project files..." -ForegroundColor Cyan
 $Missing = @()
 foreach ($File in $RequiredFiles) {
     $FullPath = Join-Path $ProjectRoot $File
@@ -58,17 +74,20 @@ foreach ($File in $RequiredFiles) {
 }
 
 if ($Missing.Count -gt 0) {
-    Write-Host "`n[WARNING] Some files have not finished syncing from Google Drive yet." -ForegroundColor Yellow
-    Write-Host "Please ensure Google Drive for Desktop has synced the latest changes." -ForegroundColor Yellow
+    Write-Host "`n[ERROR] Missing required project files: $($Missing -join ', ')" -ForegroundColor Red
+    Write-Host "Please ensure the workspace has finished syncing before building or testing." -ForegroundColor Yellow
+    exit 1
 }
 
-# 3. Run Unit Test Suite
-Write-Host "`n[*] Running sensor telemetry unit tests..." -ForegroundColor Cyan
-try {
-    & $VenvPython -m unittest discover -s (Join-Path $ProjectRoot "tests") -p "test_*.py"
-    Write-Host "[OK] All sensor and telemetry tests passed successfully!" -ForegroundColor Green
-} catch {
-    Write-Host "[WARNING] Unit tests encountered an issue: $_" -ForegroundColor Yellow
+# 3. Optional Unit Test Suite
+if ($RunTests) {
+    Write-Host "`n[*] Running pytest suite..." -ForegroundColor Cyan
+    & $VenvPython -m pytest
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[ERROR] pytest failed with exit code $LASTEXITCODE." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
+    Write-Host "[OK] All pytest checks passed successfully!" -ForegroundColor Green
 }
 
 # 4. Optional Build Standalone Executable
@@ -76,9 +95,13 @@ if ($BuildStandalone) {
     Write-Host "`n[*] Starting Standalone PyInstaller Compilation..." -ForegroundColor Cyan
     $BuildScript = Join-Path $ProjectRoot "build_windows_exe.bat"
     if (Test-Path $BuildScript) {
-        & cmd.exe /c $BuildScript
+        & $BuildScript --no-pause
     } else {
         & $VenvPython (Join-Path $ProjectRoot "build_exe.py")
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[ERROR] Standalone build failed with exit code $LASTEXITCODE." -ForegroundColor Red
+        exit $LASTEXITCODE
     }
 }
 
@@ -87,9 +110,9 @@ if ($LaunchApp) {
     Write-Host "`n[*] Launching Sentinel AI..." -ForegroundColor Cyan
     $AppScript = Join-Path $ProjectRoot "app.py"
     if ($Elevated) {
-        Start-Process $VenvPython -ArgumentList "`"$AppScript`"" -Verb RunAs
+        Start-Process $VenvPython -ArgumentList "`"$AppScript`"" -WorkingDirectory $ProjectRoot -Verb RunAs
     } else {
-        Start-Process $VenvPython -ArgumentList "`"$AppScript`""
+        Start-Process $VenvPython -ArgumentList "`"$AppScript`"" -WorkingDirectory $ProjectRoot
     }
 }
 

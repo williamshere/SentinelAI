@@ -7,22 +7,23 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import socket
-from typing import Any
+from typing import Any, Callable
+import urllib.error
 import urllib.request
 from ai.prompts import hardware_profile_lines
-from ai.llm import inference_error, lm_studio_model, server_address
+from ai.llm import (
+    inference_error,
+    is_port_open,
+    lm_studio_model,
+    optional_float,
+    safe_float,
+    server_address,
+)
 
 try:
     from PySide6.QtCore import QThread, Signal
 except ImportError:
-    class QThread:
-        def __init__(self, *args, **kwargs): pass
-    def Signal(*args, **kwargs):
-        class DummySignal:
-            def connect(self, fn): self.fn = fn
-            def emit(self, val): getattr(self, "fn", lambda x: None)(val)
-        return DummySignal()
+    from ai.llm import FallbackQThread as QThread, FallbackSignal as Signal
 
 try:
     from config import (
@@ -59,15 +60,6 @@ Guidelines:
 - If the user asks about gaming sessions, analyze thermal headroom, clock stability, and power consumption.
 - Treat cooling and storage lifespan values as estimates; explain their assumptions and avoid presenting generic reference values as measured component specifications.
 """
-
-
-def is_port_open(host: str, port: int, timeout: float = 0.2) -> bool:
-    """Instant socket test (takes <1ms) to verify if an inference server is actually running."""
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except (socket.timeout, ConnectionRefusedError, OSError):
-        return False
 
 
 class ChatEngine:
@@ -110,10 +102,16 @@ class ChatEngine:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
+    def _probe_backend(self, url: str, timeout: float = 0.15) -> bool:
+        try:
+            return is_port_open(*server_address(url), timeout=timeout)
+        except ValueError:
+            return False
+
     def get_server_status(self) -> dict[str, Any]:
         """Instant (<2ms) probe of local backend readiness."""
-        lm_online = self.backend in ("auto", "lm_studio") and is_port_open(*server_address(self.lm_studio_url), timeout=0.15)
-        ollama_online = self.backend in ("auto", "ollama") and is_port_open(*server_address(self.ollama_url), timeout=0.15)
+        lm_online = self.backend in ("auto", "lm_studio") and self._probe_backend(self.lm_studio_url, timeout=0.15)
+        ollama_online = self.backend in ("auto", "ollama") and self._probe_backend(self.ollama_url, timeout=0.15)
         return {
             "lm_studio": lm_online,
             "ollama": ollama_online,
@@ -137,37 +135,43 @@ class ChatEngine:
         ]
 
         if metrics:
-            cpu = metrics.get("cpu", {})
-            gpu = metrics.get("gpu", {})
-            ram = metrics.get("ram", {})
-            disk = metrics.get("disk", {})
+            cpu = metrics.get("cpu") or {}
+            gpu = metrics.get("gpu") or {}
+            ram = metrics.get("ram") or {}
+            disk = metrics.get("disk") or {}
             lines.append(
-                f"- CPU: {cpu.get('usage', 0.0):.1f}% usage | {cpu.get('frequency', 0.0):.0f} MHz | "
-                f"Temp: {cpu.get('temperature', 0.0):.1f}°C | Power: {cpu.get('power_watts', 0.0):.1f}W"
+                f"- CPU: {safe_float(cpu.get('usage')):.1f}% usage | {safe_float(cpu.get('frequency')):.0f} MHz | "
+                f"Temp: {safe_float(cpu.get('temperature')):.1f}°C | Power: {safe_float(cpu.get('power_watts')):.1f}W"
             )
-            lines.append(f"- CPU temperature source: {cpu.get('temp_source', 'unknown')}; power source: {cpu.get('power_source', 'unknown')}. Estimates are not measurements.")
+            lines.append(
+                f"- CPU temperature source: {cpu.get('temp_source') or 'unknown'}; "
+                f"power source: {cpu.get('power_source') or 'unknown'}. Estimates are not measurements."
+            )
             if gpu.get("available"):
                 lines.append(
-                    f"- GPU ({gpu.get('name', 'GPU')}): {gpu.get('usage', 0.0):.0f}% usage | Temp: {gpu.get('temperature', 0.0):.0f}°C | "
-                    f"VRAM: {gpu.get('vram_used', 0) / (1024**3):.1f} / {gpu.get('vram_total', 0) / (1024**3):.1f} GB | "
-                    f"Power: {gpu.get('power_watts', 0.0):.0f}W | Clock: {gpu.get('clock_mhz', 0)} MHz"
+                    f"- GPU ({gpu.get('name') or 'GPU'}): {safe_float(gpu.get('usage')):.0f}% usage | "
+                    f"Temp: {safe_float(gpu.get('temperature')):.0f}°C | "
+                    f"VRAM: {safe_float(gpu.get('vram_used')) / (1024**3):.1f} / {safe_float(gpu.get('vram_total')) / (1024**3):.1f} GB | "
+                    f"Power: {safe_float(gpu.get('power_watts')):.0f}W | Clock: {safe_float(gpu.get('clock_mhz')):.0f} MHz"
                 )
             lines.append(
-                f"- RAM: {ram.get('percent', 0.0):.1f}% used ({ram.get('used', 0) / (1024**3):.1f} / {ram.get('total', 0) / (1024**3):.1f} GB)"
+                f"- RAM: {safe_float(ram.get('percent')):.1f}% used "
+                f"({safe_float(ram.get('used')) / (1024**3):.1f} / {safe_float(ram.get('total')) / (1024**3):.1f} GB)"
             )
-            lines.append(f"- Primary Disk (C:): {disk.get('percent', 0.0):.1f}% capacity used")
+            disk_mount = disk.get("mount") or "/"
+            lines.append(f"- Disk ({disk_mount}): {safe_float(disk.get('percent')):.1f}% capacity used")
 
         if predictive_data:
             lines.append("\n### PREDICTIVE HARDWARE DEGRADATION TELEMETRY:")
-            cooling = predictive_data.get("cooling_efficiency")
-            resistance = predictive_data.get("thermal_resistance")
+            cooling = optional_float(predictive_data.get("cooling_efficiency"))
+            resistance = optional_float(predictive_data.get("thermal_resistance"))
             if cooling is not None and resistance is not None:
                 lines.append(f"- Cooling reference efficiency: {cooling}% (θ = {resistance:.3f} °C/W; generic reference)")
             else:
                 lines.append("- Cooling assessment unavailable: measured temperature and sustained power required.")
-            hotspot = predictive_data.get("hotspot_delta")
+            hotspot = optional_float(predictive_data.get("hotspot_delta"))
             lines.append(f"- GPU hotspot spread: {hotspot:.1f}°C" if hotspot is not None else "- GPU hotspot sensor unavailable.")
-            ssd_years = predictive_data.get("ssd_years")
+            ssd_years = optional_float(predictive_data.get("ssd_years"))
             if ssd_years is not None:
                 lines.append(f"- Rough SSD lifespan estimate: ~{ssd_years:.1f} years (generic endurance/write assumptions)")
             else:
@@ -186,33 +190,43 @@ class ChatEngine:
             lines.append("\n### RECENT GAMING SESSIONS:")
             for s in recent_sessions[:3]:
                 dur = s.get("duration_seconds")
-                mins = (int(dur) // 60) if (dur is not None and str(dur).isdigit()) else 0
-                max_gpu = s.get("max_gpu_temp")
-                gpu_str = f"{float(max_gpu):.1f}°C" if max_gpu is not None else "Active"
-                max_cpu = s.get("max_cpu_temp")
-                cpu_str = f"{float(max_cpu):.1f}°C" if max_cpu is not None else "Active"
-                max_pwr = s.get("max_gpu_power_watts")
-                pwr_str = f"{float(max_pwr):.0f}W" if max_pwr is not None else "Active"
+                dur_val = optional_float(dur)
+                mins = int(dur_val) // 60 if dur_val is not None and dur_val >= 0 else 0
+                max_gpu = optional_float(s.get("max_gpu_temp"))
+                gpu_str = f"{max_gpu:.1f}°C" if max_gpu is not None else "Active"
+                max_cpu = optional_float(s.get("max_cpu_temp"))
+                cpu_str = f"{max_cpu:.1f}°C" if max_cpu is not None else "Active"
+                max_pwr = optional_float(s.get("max_gpu_power_watts"))
+                pwr_str = f"{max_pwr:.0f}W" if max_pwr is not None else "Active"
                 status_suffix = " (Active Match)" if dur is None else ""
                 lines.append(
-                    f"- {s.get('game_title', 'Game')}{status_suffix} ({mins} mins): Peak GPU {gpu_str}, "
+                    f"- {s.get('game_title') or 'Game'}{status_suffix} ({mins} mins): Peak GPU {gpu_str}, "
                     f"Peak CPU {cpu_str}, Max GPU Power {pwr_str}"
                 )
 
         if alerts:
             lines.append("\n### ACTIVE ALERTS:")
             for a in alerts[:4]:
-                lines.append(f"- [{a.get('severity', 'info').upper()}] {a.get('message', '')}")
+                sev = str(a.get("severity") or "info").upper()
+                lines.append(f"- [{sev}] {a.get('message', '')}")
 
         return "\n".join(lines)
+
+    def _build_messages(self, system_context: str, user_message: str) -> list[dict[str, str]]:
+        messages = [{"role": "system", "content": system_context}]
+        for turn in self.history[-6:]:
+            messages.append({"role": turn["role"], "content": turn["content"]})
+        messages.append({"role": "user", "content": user_message})
+        return messages
 
     def ask(
         self,
         user_message: str,
         system_context: str,
+        abort_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         """
-        Submits query to local server if port 1234 or 11434 is open.
+        Submits query to local server if reachable.
         If offline, INSTANTLY generates structured diagnostic response in <5ms without blocking.
         """
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -220,21 +234,38 @@ class ChatEngine:
         if self.backend not in ("auto", "lm_studio", "ollama"):
             errors.append("Check LLM_BACKEND in config.py; use auto, lm_studio, or ollama.")
 
+        def _is_aborted() -> bool:
+            return bool(abort_check and abort_check())
+
+        def _aborted_response() -> dict[str, Any]:
+            return {
+                "success": False,
+                "aborted": True,
+                "content": "Request cancelled.",
+                "source": "Sentinel Core (Cancelled)",
+                "model": "Cancelled",
+                "timestamp": now_str,
+            }
+
+        if _is_aborted():
+            return _aborted_response()
+
         if self.backend in ("auto", "lm_studio"):
             try:
                 if not is_port_open(*server_address(self.lm_studio_url), timeout=0.2):
                     raise urllib.error.URLError("server unavailable")
-                model_to_use = lm_studio_model(self.lm_studio_url, self._lm_headers(), self.model or "google/gemma-2-9b", self.timeout_seconds)
-
-                messages = [{"role": "system", "content": system_context}]
-                for turn in self.history[-6:]:
-                    messages.append({"role": turn["role"], "content": turn["content"]})
-                messages.append({"role": "user", "content": user_message})
+                if _is_aborted():
+                    return _aborted_response()
+                model_to_use = lm_studio_model(
+                    self.lm_studio_url, self._lm_headers(), self.model or "google/gemma-2-9b", self.timeout_seconds
+                )
+                if _is_aborted():
+                    return _aborted_response()
 
                 url = self.lm_studio_url + "/chat/completions"
                 payload = {
                     "model": model_to_use,
-                    "messages": messages,
+                    "messages": self._build_messages(system_context, user_message),
                     "temperature": 0.3,
                     "max_tokens": 512,
                     "stream": False,
@@ -266,19 +297,20 @@ class ChatEngine:
                 logger.warning("LM Studio query failed: %s", e)
                 errors.append(inference_error("LM Studio", e))
 
+        if _is_aborted():
+            return _aborted_response()
+
         if self.backend in ("auto", "ollama"):
             try:
                 if not is_port_open(*server_address(self.ollama_url), timeout=0.2):
                     raise urllib.error.URLError("server unavailable")
-                messages = [{"role": "system", "content": system_context}]
-                for turn in self.history[-6:]:
-                    messages.append({"role": turn["role"], "content": turn["content"]})
-                messages.append({"role": "user", "content": user_message})
+                if _is_aborted():
+                    return _aborted_response()
 
                 url = self.ollama_url + "/v1/chat/completions"
                 payload = {
                     "model": self.model,
-                    "messages": messages,
+                    "messages": self._build_messages(system_context, user_message),
                     "temperature": 0.3,
                     "stream": False,
                 }
@@ -309,9 +341,11 @@ class ChatEngine:
                 logger.warning("Ollama query failed: %s", e)
                 errors.append(inference_error("Ollama", e))
 
-        # Instant Offline Heuristic Engine (executes in <2ms, guaranteed NO hanging)
+        if _is_aborted():
+            return _aborted_response()
+
+        # Instant Offline Heuristic Engine (do not pollute LLM history with offline errors)
         reply = "Local AI unavailable. " + " ".join(errors) + "\n\n" + self._generate_heuristic_reply(user_message, system_context)
-        self._remember(user_message, reply)
 
         return {
             "success": True,
@@ -321,47 +355,96 @@ class ChatEngine:
             "timestamp": now_str,
         }
 
+    def _configured_endpoint_hint(self) -> str:
+        """Describe the configured inference backend and endpoint without hardcoded ports."""
+        def _fmt_addr(url: str) -> str:
+            try:
+                host, port = server_address(url)
+                return f"{host}:{port}"
+            except ValueError:
+                return url
+
+        if self.backend == "ollama":
+            return f"Ollama ({_fmt_addr(self.ollama_url)}, model {self.model})"
+        if self.backend == "lm_studio":
+            return f"LM Studio ({_fmt_addr(self.lm_studio_url)})"
+        return f"LM Studio ({_fmt_addr(self.lm_studio_url)}) or Ollama ({_fmt_addr(self.ollama_url)}, model {self.model})"
+
+    @staticmethod
+    def _extract_context_lines(context: str, keywords: tuple[str, ...], limit: int = 3) -> list[str]:
+        """Extract matching telemetry/predictive bullet lines from system context."""
+        if not context:
+            return []
+        matches = []
+        for raw_line in context.splitlines():
+            line = raw_line.strip()
+            if not line.startswith("- "):
+                continue
+            low = line.lower()
+            if any(k in low for k in keywords):
+                matches.append(f"• Live Telemetry: {line[2:]}")
+                if len(matches) >= limit:
+                    break
+        return matches
+
     def _generate_heuristic_reply(self, query: str, context: str) -> str:
         """Generates immediate technical response parsed directly from live system telemetry."""
         q = query.lower()
+        endpoint_hint = self._configured_endpoint_hint()
+
         if any(w in q for w in ["cooler", "aio", "temp", "liquid", "fan"]):
-            return (
-                "• Check the supplied CPU/GPU temperatures against the component manufacturer's limits.\n"
-                "• Compare temperatures at similar workload and ambient conditions; a single reading is not enough to diagnose cooler health.\n"
-                "• Verify the installed cooler's pump/fan operation and case airflow using its manufacturer's guidance.\n"
-                "• Generic thermal-resistance values are estimates, not a component-specific rating."
-            )
+            telemetry = self._extract_context_lines(context, ("cpu:", "gpu", "cooling", "hotspot"))
+            guidance = [
+                "• Check the supplied CPU/GPU temperatures against the component manufacturer's limits.",
+                "• Compare temperatures at similar workload and ambient conditions; a single reading is not enough to diagnose cooler health.",
+                "• Verify the installed cooler's pump/fan operation and case airflow using its manufacturer's guidance.",
+                "• Generic thermal-resistance values are estimates, not a component-specific rating.",
+            ]
+            return "\n".join(telemetry + guidance)
         elif any(w in q for w in ["gpu", "rtx", "5070", "vram", "graphics"]):
-            return (
-                "• GPU utilization near 100% can be normal during a demanding workload.\n"
-                "• Compare GPU temperature and hotspot readings with the detected model's manufacturer limits.\n"
-                "• This offline response cannot confirm clocks, throttling, or component health without available telemetry."
-            )
+            telemetry = self._extract_context_lines(context, ("gpu", "vram", "hotspot"))
+            guidance = [
+                "• GPU utilization near 100% can be normal during a demanding workload.",
+                "• Compare GPU temperature and hotspot readings with the detected model's manufacturer limits.",
+            ]
+            if not telemetry:
+                guidance.append("• This offline response cannot confirm clocks, throttling, or component health without available telemetry.")
+            return "\n".join(telemetry + guidance)
         elif any(w in q for w in ["game", "fps", "lag", "latency", "rivals", "overwatch", "poe"]):
-            return (
-                "• High-Performance Game Mode: Telemetry polling throttled to protect CPU cycles.\n"
-                "• Background Services: Automated LLM diagnostics and background disk scans are strictly suspended.\n"
-                "• Priority Tuning: Sentinel AI is operating at BELOW_NORMAL process priority to ensure gaming threads take absolute precedence."
-            )
+            telemetry = self._extract_context_lines(context, ("peak gpu", "cpu:", "gpu ("))
+            guidance = [
+                "• High-Performance Game Mode: Telemetry polling throttled to protect CPU cycles.",
+                "• Background Services: Automated LLM diagnostics and background disk scans are strictly suspended.",
+                "• Priority Tuning: Sentinel AI is operating at BELOW_NORMAL process priority to ensure gaming threads take absolute precedence.",
+            ]
+            return "\n".join(telemetry + guidance)
         elif any(w in q for w in ["ssd", "storage", "disk", "nvme", "health", "tbw"]):
-            return (
-                "• Check the drive's SMART status with the manufacturer utility; unavailable SMART data does not indicate a healthy drive.\n"
-                "• Any lifespan projection is rough and depends on the drive's rated endurance and actual daily writes.\n"
-                "• Keep a current backup regardless of the displayed wear estimate."
-            )
+            telemetry = self._extract_context_lines(context, ("disk", "storage", "ssd lifespan"))
+            guidance = [
+                "• Check the drive's SMART status with the manufacturer utility; unavailable SMART data does not indicate a healthy drive.",
+                "• Any lifespan projection is rough and depends on the drive's rated endurance and actual daily writes.",
+                "• Keep a current backup regardless of the displayed wear estimate.",
+            ]
+            return "\n".join(telemetry + guidance)
         elif any(w in q for w in ["stability", "triage", "system", "check"]):
-            return (
-                "• Review the current CPU, GPU, memory, and disk telemetry for sustained threshold breaches.\n"
-                "• Component-specific limits depend on the detected or configured hardware profile.\n"
-                "• Recommendation: To connect local Gemma 2 inference, start the Local Server in LM Studio on port 1234."
-            )
+            telemetry = self._extract_context_lines(context, ("cpu:", "gpu (", "ram:", "disk", "[warning]", "[critical]"), limit=4)
+            guidance = [
+                "• Review the current CPU, GPU, memory, and disk telemetry for sustained threshold breaches.",
+                "• Component-specific limits depend on the detected or configured hardware profile.",
+                f"• Configured LLM backend: {endpoint_hint}.",
+            ]
+            return "\n".join(telemetry + guidance)
         else:
-            return (
-                "Sentinel AI is monitoring the available system telemetry.\n\n"
-                "• Thermals: Compare readings with the detected components' manufacturer limits.\n"
-                "• Game Mode: Automatic low-overhead foreground detection active.\n"
-                "• Inference Engine: Standing by. (Toggle 'Start Server' in LM Studio on port 1234 to route conversational questions through Gemma 2)."
-            )
+            telemetry = self._extract_context_lines(context, ("cpu:", "gpu (", "ram:", "disk"), limit=3)
+            guidance = [
+                "Sentinel AI is monitoring the available system telemetry.",
+                "• Thermals: Compare readings with the detected components' manufacturer limits.",
+                "• Game Mode: Automatic low-overhead foreground detection active.",
+                f"• Inference Engine: Standing by for {endpoint_hint}.",
+            ]
+            if telemetry:
+                return "\n".join([guidance[0], "", *telemetry, *guidance[1:]])
+            return "\n".join([guidance[0], "", *guidance[1:]])
 
 
 class ChatWorker(QThread):
@@ -379,15 +462,27 @@ class ChatWorker(QThread):
         self.chat_engine = chat_engine
         self.user_message = user_message
         self.system_context = system_context
+        self._abort = False
+
+    def abort(self):
+        """Request early termination; honored between inference stages."""
+        self._abort = True
 
     def run(self):
+        if self._abort:
+            return
         try:
             result = self.chat_engine.ask(
                 user_message=self.user_message,
                 system_context=self.system_context,
+                abort_check=lambda: self._abort,
             )
+            if self._abort:
+                return
             self.response_ready.emit(result)
         except Exception as e:
+            if self._abort:
+                return
             logger.error(f"ChatWorker exception: {e}", exc_info=True)
             now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             self.response_ready.emit({

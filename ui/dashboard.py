@@ -4,6 +4,7 @@ Refactored with flat QPushButton navigation, weighted PC Health Score,
 CPU temp/wattage monitoring, and Automated Event-Driven AI Diagnostics.
 """
 import csv
+import math
 import os
 import sys
 import time
@@ -21,6 +22,11 @@ if str(PROJECT_ROOT) not in sys.path:
 # 2. Qt and standard imports
 from PySide6.QtCore import QThread, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap, QShortcut
+try:
+    from shiboken6 import isValid
+except ImportError:
+    def isValid(obj) -> bool:
+        return obj is not None
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -68,7 +74,7 @@ except ImportError:
     ALERT_DEBOUNCE_SECONDS = 60
     AUTO_DIAGNOSTICS_ENABLED = False
     AUTO_DIAG_COOLDOWN_SECONDS = 90
-    CHAT_WATCHDOG_SECONDS = 45
+    CHAT_WATCHDOG_SECONDS = 60
     THRESHOLDS = {
         "cpu_high": 80.0,
         "cpu_critical": 90.0,
@@ -78,6 +84,8 @@ except ImportError:
         "disk_critical": 92.0,
         "gpu_temp_high": 75.0,
         "gpu_temp_critical": 85.0,
+        "cpu_temp_high": 80.0,
+        "cpu_temp_critical": 90.0,
         "gpu_usage_high": 90.0,
     }
 
@@ -150,6 +158,18 @@ from ui.stress_lab import StressLab
 from database.manager import HISTORY_METRIC_COLUMNS
 from ui.chart_widget import HistoryChartWidget, TelemetryChartWidget
 
+
+
+def _num(mapping: dict, key: str, default: float = 0.0) -> float:
+    """Safely extract a finite float from a telemetry dict, falling back on None or NaN/inf."""
+    val = mapping.get(key)
+    if val is None:
+        return default
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _capped_insert(list_widget: QListWidget, item: QListWidgetItem, max_count: int = 100):
@@ -273,7 +293,7 @@ class TelemetryWorker(QThread):
         self._stop_event = threading.Event()
 
     def run(self):
-        last_db_write = 0.0
+        last_db_write = None
         last_storage = 0.0
         storage = {"available": False}
         storage_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="storage-health")
@@ -319,7 +339,7 @@ class TelemetryWorker(QThread):
                 }
                 self.metrics_ready.emit(payload)
 
-                if now - last_db_write >= self.db_interval:
+                if last_db_write is None or now - last_db_write >= self.db_interval:
                     try:
                         self.db_manager.insert_snapshot(payload)
                         last_db_write = now
@@ -332,7 +352,7 @@ class TelemetryWorker(QThread):
 
     def stop(self):
         self._stop_event.set()
-        self.wait()
+        self.wait(3000)
 
 
 class ActionWorker(QThread):
@@ -370,6 +390,8 @@ class SentinelDashboard(QMainWindow):
         # Initialize Database and Alert Managers
         self.db_manager = DatabaseManager()
         self._is_quitting = False
+        self._shutdown_started = False
+        self._shutdown_deadline = 0.0
         self._tray_notice_shown = False
         self.tray_icon = None
         self.alert_manager = AlertManager(
@@ -451,6 +473,7 @@ class SentinelDashboard(QMainWindow):
 
         self.stack.addWidget(self.stress_lab)       # Index 8
         main_layout.addWidget(self.stack, 1)
+        self._refresh_backend_badges()
 
         # Start Telemetry Worker Thread
         self.worker = TelemetryWorker(db_manager=self.db_manager)
@@ -562,13 +585,42 @@ class SentinelDashboard(QMainWindow):
         """Switches current visible view in QStackedWidget and ensures button sync."""
         if 0 <= index < self.stack.count():
             self.stack.setCurrentIndex(index)
-            if index == 6:
+            if index in (1, 4):
+                self._refresh_backend_badges()
+            elif index == 6:
                 self._refresh_history()
             elif index == 7:
                 self._refresh_process_table(self.latest_metrics.get("processes", {}))
             button = self.nav_button_group.button(index)
             if button and not button.isChecked():
                 button.setChecked(True)
+
+    def _refresh_backend_badges(self):
+        """Synchronize local AI engine/chat badges with configured backend and live status."""
+        if not hasattr(self, "chat_engine"):
+            return
+        status = self.chat_engine.get_server_status()
+        active = status.get("active_backend", "Offline Engine")
+        backend = self.chat_engine.backend
+        model = self.chat_engine.model
+        if hasattr(self, "ai_engine_badge") and isValid(self.ai_engine_badge):
+            if active == "Offline Engine":
+                self.ai_engine_badge.setText(f"Engine: Heuristic Fallback ({backend}: {model})")
+            else:
+                self.ai_engine_badge.setText(f"Engine: {active} ({model})")
+        if hasattr(self, "chat_backend_badge") and isValid(self.chat_backend_badge):
+            if active == "Offline Engine":
+                self.chat_backend_badge.setText(f"🟡 Offline Fallback • {backend} ({model})")
+                self.chat_backend_badge.setStyleSheet(
+                    "font-size: 11px; font-weight: 600; color: #fbbf24; background-color: #451a03; "
+                    "border: 1px solid #b45309; border-radius: 6px; padding: 6px 12px;"
+                )
+            else:
+                self.chat_backend_badge.setText(f"🟢 Connected: {active} • Local inference")
+                self.chat_backend_badge.setStyleSheet(
+                    "font-size: 11px; font-weight: 600; color: #34d399; background-color: #064e3b; "
+                    "border: 1px solid #059669; border-radius: 6px; padding: 6px 12px;"
+                )
 
     def _create_processes_view(self) -> QWidget:
         """View 7: Live per-process CPU and memory usage."""
@@ -1002,7 +1054,7 @@ class SentinelDashboard(QMainWindow):
         diag_title.setStyleSheet("font-size: 17px; font-weight: 600; color: #38bdf8;")
         diag_title_layout.addWidget(diag_title, 1)
 
-        self.ai_engine_badge = QLabel("Engine: Ollama (gemma2:9b)")
+        self.ai_engine_badge = QLabel(f"Engine: {self.chat_engine.backend.upper()} ({self.chat_engine.model})")
         self.ai_engine_badge.setStyleSheet("font-size: 12px; color: #94a3b8; background-color: #1e293b; padding: 3px 8px; border-radius: 4px;")
         diag_title_layout.addWidget(self.ai_engine_badge, 0, Qt.AlignRight)
         card_layout.addLayout(diag_title_layout)
@@ -1107,9 +1159,14 @@ class SentinelDashboard(QMainWindow):
             QPushButton { background-color: #0284c7; color: white; border-radius: 6px; padding: 6px 14px; font-weight: 600; font-size: 12px; }
             QPushButton:hover { background-color: #0369a1; }
         """)
+        def on_pnp_result(result):
+            if not (dialog_open and isValid(dlg) and isValid(info_lbl)):
+                return
+            msg = result[1] if isinstance(result, (tuple, list)) and len(result) > 1 else str(result)
+            info_lbl.setText(msg)
+
         def on_pnp_scan():
-            self._run_action(btn_pnp, self.driver_manager.scan_for_hardware_changes,
-                             lambda result: info_lbl.setText(result[1]))
+            self._run_action(btn_pnp, self.driver_manager.scan_for_hardware_changes, on_pnp_result)
         btn_pnp.clicked.connect(on_pnp_scan)
         h_row.addWidget(btn_pnp)
 
@@ -1121,7 +1178,8 @@ class SentinelDashboard(QMainWindow):
         """)
         def open_device_manager():
             ok = self.driver_manager.launch_device_manager()
-            info_lbl.setText("Device Manager opened." if ok else "Device Manager is unavailable on this host or failed to open.")
+            if isValid(info_lbl):
+                info_lbl.setText("Device Manager opened." if ok else "Device Manager is unavailable on this host or failed to open.")
         btn_devmgmt.clicked.connect(open_device_manager)
         h_row.addWidget(btn_devmgmt)
         d_layout.addLayout(h_row)
@@ -1138,7 +1196,11 @@ class SentinelDashboard(QMainWindow):
         table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         table.setRowCount(len(drivers))
 
+        dialog_open = True
+
         def show_drivers(result):
+            if not (dialog_open and isValid(dlg) and isValid(table) and isValid(info_lbl)):
+                return
             drivers = result if isinstance(result, list) else []
             table.setRowCount(len(drivers))
             for row, drv in enumerate(drivers):
@@ -1161,8 +1223,13 @@ class SentinelDashboard(QMainWindow):
         f_row.addWidget(btn_close)
         d_layout.addLayout(f_row)
 
-        self._run_action(btn_devmgmt, self.driver_manager.scan_drivers, show_drivers)
-        dlg.exec()
+        self._run_action(btn_pnp, self.driver_manager.scan_drivers, show_drivers)
+        try:
+            dlg.exec()
+        finally:
+            dialog_open = False
+            if isValid(dlg):
+                dlg.deleteLater()
 
     def _run_diagnostics(self):
         """Dispatches an on-demand AI diagnostic triage."""
@@ -1465,7 +1532,7 @@ class SentinelDashboard(QMainWindow):
         title_box.addWidget(chat_desc)
         header_row.addLayout(title_box, 1)
 
-        self.chat_backend_badge = QLabel("🟢 Connected: LM Studio / Ollama • Local inference")
+        self.chat_backend_badge = QLabel(f"🟡 Checking {self.chat_engine.backend} ({self.chat_engine.model})…")
         self.chat_backend_badge.setStyleSheet(
             "font-size: 11px; font-weight: 600; color: #34d399; background-color: #064e3b; "
             "border: 1px solid #059669; border-radius: 6px; padding: 6px 12px;"
@@ -1694,9 +1761,13 @@ class SentinelDashboard(QMainWindow):
         self.chat_layout.insertLayout(insert_idx, bubble_row)
 
         # Auto-scroll to bottom
-        QTimer.singleShot(60, lambda: self.chat_scroll.verticalScrollBar().setValue(
-            self.chat_scroll.verticalScrollBar().maximum()
-        ))
+        def _scroll_to_bottom():
+            if hasattr(self, "chat_scroll") and isValid(self.chat_scroll):
+                bar = self.chat_scroll.verticalScrollBar()
+                if isValid(bar):
+                    bar.setValue(bar.maximum())
+
+        QTimer.singleShot(60, _scroll_to_bottom)
 
     def _send_chat_query(self, user_msg: str):
         """Sends user message to local inference backend with real-time hardware telemetry."""
@@ -1778,11 +1849,9 @@ class SentinelDashboard(QMainWindow):
             )
             self.chat_watchdog.start(int(self._chat_watchdog_seconds * 1000))
         except Exception as e:
-            self._chat_busy = False
-            self.btn_chat_send.setEnabled(True)
-            self.btn_chat_send.setText("Send 🚀")
-            self.chat_input.setEnabled(True)
-            self.chat_input.setFocus()
+            self._reset_chat_input_state()
+            if hasattr(self, "chat_input") and isValid(self.chat_input):
+                self.chat_input.setFocus()
             self._append_chat_bubble(
                 "assistant",
                 f"⚠️ Error preparing hardware context: {str(e)}",
@@ -1790,16 +1859,22 @@ class SentinelDashboard(QMainWindow):
                 timestamp=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             )
 
+    def _reset_chat_input_state(self):
+        self._chat_busy = False
+        self.chat_worker = None
+        if hasattr(self, "btn_chat_send") and isValid(self.btn_chat_send):
+            self.btn_chat_send.setEnabled(True)
+            self.btn_chat_send.setText("Send 🚀")
+        if hasattr(self, "chat_input") and isValid(self.chat_input):
+            self.chat_input.setEnabled(True)
+
     def _on_chat_timeout(self):
         """Restore input while a slow worker finishes with an isolated history."""
         if not self._chat_busy:
             return
-        self._chat_busy = False
-        self.chat_worker = None
-        self.btn_chat_send.setEnabled(True)
-        self.btn_chat_send.setText("Send 🚀")
-        self.chat_input.setEnabled(True)
-        self.chat_input.setFocus()
+        self._reset_chat_input_state()
+        if hasattr(self, "chat_input") and isValid(self.chat_input):
+            self.chat_input.setFocus()
         self._append_chat_bubble(
             "assistant",
             f"⚠️ Local inference timed out after {getattr(self, '_chat_watchdog_seconds', CHAT_WATCHDOG_SECONDS):g} seconds.\n\n"
@@ -1814,22 +1889,19 @@ class SentinelDashboard(QMainWindow):
         self._chat_workers.discard(worker)
         if worker is self.chat_worker:
             self.chat_watchdog.stop()
-            self._chat_busy = False
-            self.chat_worker = None
-            self.btn_chat_send.setEnabled(True)
-            self.btn_chat_send.setText("Send 🚀")
-            self.chat_input.setEnabled(True)
-        if worker is not None:
+            self._reset_chat_input_state()
+        if worker is not None and isValid(worker):
             worker.deleteLater()
 
     def _on_chat_response_ready(self, response: dict):
-        """Display only the active request; late timed-out results are ignored."""
+        """Display only the active request; late timed-out or cleared results are ignored."""
         worker = self.sender()
         if worker is not self.chat_worker or worker is None:
             return
+        if worker.history_generation != self._chat_history_generation:
+            return
         self.chat_watchdog.stop()
-        if worker.history_generation == self._chat_history_generation:
-            self.chat_engine.history = [turn.copy() for turn in worker.chat_engine.history]
+        self.chat_engine.history = [turn.copy() for turn in worker.chat_engine.history]
         content = response.get("content", "Diagnostic analysis completed.")
         source = response.get("source", "Sentinel Core")
         timestamp = response.get("timestamp", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
@@ -1838,6 +1910,8 @@ class SentinelDashboard(QMainWindow):
     def _clear_chat_history(self):
         """Clears conversational history and resets chat layout."""
         self._chat_history_generation += 1
+        self.chat_watchdog.stop()
+        self._reset_chat_input_state()
         if hasattr(self, "chat_engine"):
             self.chat_engine.clear_history()
 
@@ -1858,7 +1932,7 @@ class SentinelDashboard(QMainWindow):
 
         welcome_msg = (
             "Chat history cleared. I am ready for new questions regarding your "
-            "your detected telemetry, hardware profile, or past gaming sessions."
+            "detected telemetry, hardware profile, or past gaming sessions."
         )
         self._append_chat_bubble(
             "assistant",
@@ -1987,10 +2061,11 @@ class SentinelDashboard(QMainWindow):
             val_color="#34d399" if temp_avail else "#f59e0b",
             is_badge=True
         )
-        is_wmi_pwr = self.latest_metrics.get("cpu", {}).get("power_source") == "wmi_lhm_power"
+        power_source = str(self.latest_metrics.get("cpu", {}).get("power_source") or "")
+        is_wmi_pwr = power_source.startswith("wmi_")
         self.settings_cpu_power_val = add_row(
             grid_sys, 2, "CPU Power Telemetry:",
-            "WMI LHM Sensor" if is_wmi_pwr else "Estimated TDP (hardware-specific model)",
+            f"WMI Sensor ({power_source})" if is_wmi_pwr else "Estimated TDP (hardware-specific model)",
             val_color="#38bdf8"
         )
         add_row(grid_sys, 3, "Hardware profile:", "Detected telemetry + optional config.py overrides", val_color="#e2e8f0")
@@ -2002,7 +2077,7 @@ class SentinelDashboard(QMainWindow):
 
         # 2. Local AI Engine & Diagnostics Card
         card_ai, grid_ai = create_card("cardAiEngine", "Local AI Engine & Triage", "🧠")
-        add_row(grid_ai, 0, "Inference Engine:", "Configured local model backend", val_color="#38bdf8")
+        add_row(grid_ai, 0, "Inference Engine:", f"{self.chat_engine.backend} ({self.chat_engine.model})", val_color="#38bdf8")
         add_row(grid_ai, 1, "Auto Triage Cooldown:", f"{AUTO_DIAG_COOLDOWN_SECONDS} seconds between alerts", val_color="#93c5fd")
         add_row(grid_ai, 2, "PC Health Matrix:", "40% Thermals • 30% RAM/Disk • 30% Headroom", val_color="#a7f3d0")
         add_row(grid_ai, 3, "Predictive Engine:", "Cooling Eff. • Contact Delta • SSD Health", val_color="#e2e8f0")
@@ -2028,7 +2103,7 @@ class SentinelDashboard(QMainWindow):
         add_row(grid_thresh, 0, "Editable controls:", "CPU, RAM, disk and GPU temperature above", val_color="#38bdf8")
         add_row(grid_thresh, 1, "Validation:", "Warning must be below critical", val_color="#93c5fd")
         add_row(grid_thresh, 2, "Apply behavior:", "Saved locally; applied immediately", val_color="#34d399")
-        add_row(grid_thresh, 3, "CPU thermal alerts:", "Measured temperatures only (80°C / 90°C)", val_color="#fbbf24")
+        add_row(grid_thresh, 3, "CPU thermal alerts:", f"Measured temperatures only ({int(THRESHOLDS.get('cpu_temp_high', 80.0))}°C / {int(THRESHOLDS.get('cpu_temp_critical', 90.0))}°C)", val_color="#fbbf24")
         add_row(grid_thresh, 4, "GPU usage threshold:", f"{THRESHOLDS.get('gpu_usage_high')}%", val_color="#38bdf8")
         grid_mid.addWidget(card_thresh, 0, 1)
 
@@ -2095,6 +2170,15 @@ class SentinelDashboard(QMainWindow):
 
         def on_toggle_clicked():
             success, is_on, msg = toggle_autostart(start_minimized=True)
+            if not success:
+                self.settings_autostart_status.setText(f"Status: Error — {msg}")
+                self.settings_autostart_status.setStyleSheet("font-size: 12px; color: #f59e0b; font-weight: 600;")
+                self.send_toast_notification(
+                    title="Auto-Start Update Failed",
+                    message=msg,
+                    icon=QSystemTrayIcon.MessageIcon.Warning,
+                )
+                return
             if is_on:
                 btn_autostart.setText("Disable Auto-Start")
                 self.settings_autostart_status.setText("Status: Enabled (Minimized to Tray on Boot)")
@@ -2175,14 +2259,26 @@ class SentinelDashboard(QMainWindow):
         return scroll
 
     def _run_action(self, button, action, callback):
-        button.setEnabled(False)
+        if isValid(button):
+            button.setEnabled(False)
         worker = ActionWorker(action, self)
         self._actions.append(worker)
-        worker.result_ready.connect(callback)
+
+        def on_result(result):
+            if button is None or isValid(button):
+                callback(result)
+
         def finished():
-            button.setEnabled(True)
-            self._actions.remove(worker)
-            worker.deleteLater()
+            try:
+                if isValid(button):
+                    button.setEnabled(True)
+            finally:
+                if worker in self._actions:
+                    self._actions.remove(worker)
+                if isValid(worker):
+                    worker.deleteLater()
+
+        worker.result_ready.connect(on_result)
         worker.finished.connect(finished)
         worker.start()
 
@@ -2322,6 +2418,8 @@ class SentinelDashboard(QMainWindow):
         """Completely terminates Sentinel AI and background polling threads."""
         self._is_quitting = True
         if self.close():
+            if hasattr(self, "tray_icon") and self.tray_icon:
+                self.tray_icon.hide()
             QApplication.quit()
 
     def _update_sensor_warning(self, temp_available: bool, estimated: bool, elevated: bool):
@@ -2354,15 +2452,27 @@ class SentinelDashboard(QMainWindow):
                 )
                 self._tray_notice_shown = True
             event.ignore()
-        else:
+            return
+
+        self.hide()
+        if hasattr(self, "tray_icon") and self.tray_icon:
+            self.tray_icon.hide()
+        if hasattr(self, "chat_watchdog"):
+            self.chat_watchdog.stop()
+
+        first_close = not self._shutdown_started
+        if first_close:
+            self._shutdown_started = True
+            self._shutdown_deadline = time.monotonic() + 5.0
             self.worker.stop()
             for action in list(self._actions):
-                action.wait()
+                if isValid(action) and action.isRunning():
+                    action.wait(2000)
             # Shut down background inference workers.  Neither worker runs a Qt
             # event loop, so quit() is a no-op for them — request abort, drop
             # the result signals so nothing lands on torn-down slots, then wait
-            # with a bound so a hung local model can't freeze the exit path.
-            if self.diag_worker and self.diag_worker.isRunning():
+            # with a short bound so a hung local model can't freeze the exit path.
+            if self.diag_worker and isValid(self.diag_worker) and self.diag_worker.isRunning():
                 try:
                     self.diag_worker.abort()
                 except Exception:
@@ -2371,22 +2481,36 @@ class SentinelDashboard(QMainWindow):
                     self.diag_worker.diagnostics_ready.disconnect(self._on_diagnostics_completed)
                 except Exception:
                     pass
-                self.diag_worker.wait(3000)
+                self.diag_worker.wait(500)
             # Retain every timed-out worker until it exits; QThread destruction
             # while running can abort the process.
             for chat_worker in list(self._chat_workers):
-                if chat_worker.isRunning():
+                if isValid(chat_worker) and chat_worker.isRunning():
+                    if hasattr(chat_worker, "abort"):
+                        try:
+                            chat_worker.abort()
+                        except Exception:
+                            pass
+                    try:
+                        chat_worker.response_ready.disconnect(self._on_chat_response_ready)
+                    except Exception:
+                        pass
                     chat_worker.wait(100)
-            if (self.diag_worker and self.diag_worker.isRunning()) or any(
-                worker.isRunning() for worker in self._chat_workers
-            ):
-                # Keep Python/Qt owners alive until finite inference calls return.
-                # Destroying a running QThread can abort the entire process.
-                self._is_quitting = True
-                event.ignore()
-                QTimer.singleShot(200, self._force_exit)
-                return
-            event.accept()
+
+        still_running = (
+            self.worker.isRunning()
+            or any(isValid(a) and a.isRunning() for a in list(self._actions))
+            or (self.diag_worker is not None and isValid(self.diag_worker) and self.diag_worker.isRunning())
+            or any(isValid(w) and w.isRunning() for w in list(self._chat_workers))
+        )
+        if still_running and time.monotonic() < self._shutdown_deadline:
+            # Keep Python/Qt owners alive until finite inference calls return.
+            # Destroying a running QThread can abort the entire process.
+            self._is_quitting = True
+            event.ignore()
+            QTimer.singleShot(150, self._force_exit)
+            return
+        event.accept()
 
     def push_alert(self, alert_key: str, text: str, severity: str = "info"):
         ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -2468,13 +2592,7 @@ class SentinelDashboard(QMainWindow):
 
     def _toggle_game_mode(self):
         if hasattr(self, "game_mode_mgr"):
-            is_active, msg = self.game_mode_mgr.toggle_manual_mode()
-            status_str = "Active (Manual)" if is_active else "Inactive"
-            self.send_toast_notification(
-                title=f"Game Mode {status_str}",
-                message=msg,
-                icon=QSystemTrayIcon.MessageIcon.Information,
-            )
+            self.game_mode_mgr.toggle_manual_mode()
 
     def _evaluate_alerts_and_health(self, data: dict, update_widgets: bool):
         """Runs threshold alerting, health scoring, and auto-diagnostics.
@@ -2489,13 +2607,13 @@ class SentinelDashboard(QMainWindow):
         disk = data.get("disk", {})
         gpu = data.get("gpu", {})
 
-        cpu_usage = cpu.get("usage", 0.0)
-        ram_pct = ram.get("percent", 0.0)
-        disk_pct = disk.get("percent", 0.0)
-        cpu_temp = cpu.get("temperature", 0.0)
+        cpu_usage = cpu.get("usage")
+        ram_pct = ram.get("percent")
+        disk_pct = disk.get("percent")
+        cpu_temp = _num(cpu, "temperature", 0.0)
         gpu_available = bool(gpu.get("available"))
-        gpu_temp = gpu.get("temperature", 0.0) if gpu_available else 0.0
-        gpu_usage = gpu.get("usage", 0.0) if gpu_available else 0.0
+        gpu_temp = _num(gpu, "temperature", 0.0) if gpu_available else 0.0
+        gpu_usage = gpu.get("usage") if gpu_available else 0.0
 
         # Weighted PC Health Score
         try:
@@ -2519,16 +2637,22 @@ class SentinelDashboard(QMainWindow):
             evaluations.append((
                 "cpu_temp",
                 cpu_temp,
-                80.0,
-                90.0,
+                THRESHOLDS.get("cpu_temp_high", 80.0),
+                THRESHOLDS.get("cpu_temp_critical", 90.0),
             ))
         gpu_sampled_at = gpu.get("sampled_monotonic")
         gpu_sample_age = (
             time.monotonic() - gpu_sampled_at
-            if isinstance(gpu_sampled_at, (int, float))
+            if isinstance(gpu_sampled_at, (int, float)) and math.isfinite(gpu_sampled_at)
             else float("inf")
         )
-        gpu_reading_fresh = 0 <= gpu_sample_age <= UI_REFRESH_INTERVAL_MS / 1000
+        refresh_s = self.preferences.get("refresh_ms", UI_REFRESH_INTERVAL_MS) / 1000.0
+        max_gpu_age = (
+            max(refresh_s + 5.0, 7.5)
+            if (gpu.get("is_cached") or gpu.get("source") == "gpustat")
+            else max(refresh_s * 1.5, 2.5)
+        )
+        gpu_reading_fresh = 0 <= gpu_sample_age <= max_gpu_age
         if gpu_available and gpu_temp > 0 and gpu_reading_fresh:
             evaluations.append((
                 "gpu_temp",
@@ -2597,6 +2721,16 @@ class SentinelDashboard(QMainWindow):
                 "font-size: 12px; color: #f59e0b; font-weight: 600; background-color: rgba(30, 41, 59, 200); border: 1px solid #334155; border-radius: 4px; padding: 2px 8px;"
             )
 
+        if hasattr(self, "settings_cpu_power_val") and self.settings_cpu_power_val:
+            power_source = str(data.get("cpu", {}).get("power_source") or "")
+            if power_source.startswith("wmi_"):
+                power_label = f"WMI Sensor ({power_source})"
+            elif power_source == "unavailable":
+                power_label = "Power telemetry unavailable"
+            else:
+                power_label = "Estimated TDP (hardware-specific model)"
+            self.settings_cpu_power_val.setText(power_label)
+
         # Predictive Hardware Failure Analysis
         if hasattr(self, "predictive_engine") and hasattr(self, "lbl_pred_cooling"):
             try:
@@ -2627,10 +2761,10 @@ class SentinelDashboard(QMainWindow):
         net = data.get("network", {})
 
         # CPU Card (Updated with Temperature and Power Consumption)
-        cpu_usage = cpu.get("usage", 0.0)
-        cpu_freq = cpu.get("frequency", 0.0)
-        cpu_temp = cpu.get("temperature", 0.0)
-        cpu_power = cpu.get("power_watts", 0.0)
+        cpu_usage = _num(cpu, "usage", 0.0)
+        cpu_freq = _num(cpu, "frequency", 0.0)
+        cpu_temp = _num(cpu, "temperature", 0.0)
+        cpu_power = _num(cpu, "power_watts", 0.0)
         temp_avail = cpu.get("temp_available", False)
         is_elevated = cpu.get("is_elevated", True)
         is_estimated = cpu.get("is_estimated_temp", cpu.get("temp_source") == "estimated_thermal_model")
@@ -2648,7 +2782,7 @@ class SentinelDashboard(QMainWindow):
         else:
             temp_str = ""
 
-        power_est = "~" if str(cpu.get("power_source", "")).startswith("estimated") else ""
+        power_est = "~" if str(cpu.get("power_source") or "").startswith("estimated") else ""
         power_str = f" • {power_est}{cpu_power:.0f}W" if cpu_power > 0 else ""
         self.cards["CPU"].set_value(
             f"Usage: {cpu_usage:.1f}%\nFreq: {cpu_freq:.0f} MHz{temp_str}{power_str}",
@@ -2657,19 +2791,19 @@ class SentinelDashboard(QMainWindow):
         )
 
         # RAM Card
-        ram_used_gb = ram.get("used", 0) / (1024 ** 3)
-        ram_total_gb = ram.get("total", 0) / (1024 ** 3)
-        ram_pct = ram.get("percent", 0.0)
+        ram_used_gb = _num(ram, "used", 0.0) / (1024 ** 3)
+        ram_total_gb = _num(ram, "total", 0.0) / (1024 ** 3)
+        ram_pct = _num(ram, "percent", 0.0)
         self.cards["RAM"].set_value(
             f"Used: {ram_used_gb:.1f} GB\nTotal: {ram_total_gb:.1f} GB\nPercent: {ram_pct:.1f}%",
             ram_pct,
         )
 
         # Disk Card
-        disk_used_gb = disk.get("used", 0) / (1024 ** 3)
-        disk_total_gb = disk.get("total", 0) / (1024 ** 3)
-        disk_pct = disk.get("percent", 0.0)
-        mount = disk.get("mount", "/")
+        disk_used_gb = _num(disk, "used", 0.0) / (1024 ** 3)
+        disk_total_gb = _num(disk, "total", 0.0) / (1024 ** 3)
+        disk_pct = _num(disk, "percent", 0.0)
+        mount = disk.get("mount") or "/"
         self.cards["Disk"].set_value(
             f"Drive: {mount}\nUsed: {disk_used_gb:.1f} GB\nTotal: {disk_total_gb:.1f} GB",
             disk_pct,
@@ -2679,23 +2813,23 @@ class SentinelDashboard(QMainWindow):
         gpu_usage = 0.0
         gpu_temp = 0.0
         if gpu.get("available"):
-            gpu_usage = gpu.get("usage", 0.0)
-            vram_used_gb = gpu.get("vram_used", 0) / (1024 ** 3)
-            vram_total_gb = gpu.get("vram_total", 0) / (1024 ** 3)
-            power = gpu.get("power_watts", 0.0)
-            gpu_temp = gpu.get("temperature", 0.0)
+            gpu_usage = _num(gpu, "usage", 0.0)
+            vram_used_gb = _num(gpu, "vram_used", 0.0) / (1024 ** 3)
+            vram_total_gb = _num(gpu, "vram_total", 0.0) / (1024 ** 3)
+            power = _num(gpu, "power_watts", 0.0)
+            gpu_temp = _num(gpu, "temperature", 0.0)
             self.cards["GPU"].set_value(
-                f"{gpu.get('name')}\nUsage: {gpu_usage:.0f}% • Temp: {gpu_temp:.0f}°C\nVRAM: {vram_used_gb:.1f}/{vram_total_gb:.1f} GB • {power:.0f}W",
+                f"{gpu.get('name') or 'GPU'}\nUsage: {gpu_usage:.0f}% • Temp: {gpu_temp:.0f}°C\nVRAM: {vram_used_gb:.1f}/{vram_total_gb:.1f} GB • {power:.0f}W",
                 gpu_usage,
                 gpu_temp
             )
         else:
-            self.cards["GPU"].set_value(f"{gpu.get('name', 'Unavailable')}", 0.0)
+            self.cards["GPU"].set_value(f"{gpu.get('name') or 'Unavailable'}", 0.0)
         # Network Card
         net_avail = net.get("available", False)
         if net_avail:
-            up_mbps = net.get("upload_speed_bps", 0) * 8 / 1_000_000
-            down_mbps = net.get("download_speed_bps", 0) * 8 / 1_000_000
+            up_mbps = _num(net, "upload_speed_bps", 0.0) * 8 / 1_000_000
+            down_mbps = _num(net, "download_speed_bps", 0.0) * 8 / 1_000_000
             self.cards["Network"].set_value(f"Up: {up_mbps:.1f} Mbps\nDown: {down_mbps:.1f} Mbps")
         else:
             self.cards["Network"].set_value("N/A")
@@ -2711,7 +2845,7 @@ def main():
     app = QApplication(sys.argv)
     start_minimized = "--minimized" in sys.argv or "--tray" in sys.argv
     window = SentinelDashboard()
-    if not start_minimized:
+    if not (start_minimized and QSystemTrayIcon.isSystemTrayAvailable()):
         window.show()
     sys.exit(app.exec())
 

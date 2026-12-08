@@ -3,6 +3,7 @@ tests/test_alert_manager.py - Unit tests for Sentinel AI alert debouncing and no
 Validates hysteresis threshold boundaries, state transitions, units formatting,
 and automated critical alert notification callback triggers.
 """
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -119,6 +120,88 @@ class TestAlertManager(unittest.TestCase):
         self.assertFalse(changed3)
         self.assertEqual(state3, AlertState.CRITICAL)
         self.assertIsNone(msg3)
+        mock_cb.assert_called_once()
+
+    def test_critical_to_warning_hysteresis_step_down(self):
+        am = AlertManager(hysteresis_delta=3.0)
+        with patch("ui.alert_manager.time.monotonic", return_value=10.0):
+            changed, state, _ = am.evaluate("cpu", 92.0, 80.0, 90.0)
+        self.assertTrue(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+
+        # Within critical hysteresis band [87, 90) -> remains CRITICAL
+        changed, state, msg = am.evaluate("cpu", 88.0, 80.0, 90.0)
+        self.assertFalse(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+        self.assertIsNone(msg)
+
+        # Drops below crit - delta (87) while still >= warn - delta (77) -> steps down to WARNING
+        with patch("ui.alert_manager.time.monotonic", return_value=12.0):
+            changed, state, msg = am.evaluate("cpu", 85.0, 80.0, 90.0)
+        self.assertTrue(changed)
+        self.assertEqual(state, AlertState.WARNING)
+        self.assertEqual(msg, "CPU High: 85.0%")
+
+        # Drops below warn - delta (77) -> NORMAL
+        with patch("ui.alert_manager.time.monotonic", return_value=14.0):
+            changed, state, msg = am.evaluate("cpu", 76.0, 80.0, 90.0)
+        self.assertTrue(changed)
+        self.assertEqual(state, AlertState.NORMAL)
+        self.assertEqual(msg, "CPU Normalized: 76.0%")
+
+    def test_warning_to_critical_escalation_not_suppressed_by_debounce(self):
+        mock_cb = MagicMock()
+        am = AlertManager(hysteresis_delta=3.0, debounce_seconds=60.0, notification_callback=mock_cb)
+
+        with patch("ui.alert_manager.time.monotonic", return_value=10.0):
+            changed1, state1, msg1 = am.evaluate("gpu_temp", 78.0, 75.0, 85.0)
+        self.assertTrue(changed1)
+        self.assertEqual(state1, AlertState.WARNING)
+        self.assertEqual(msg1, "GPU_TEMP High: 78.0°C")
+        mock_cb.assert_not_called()
+
+        # Escalating WARNING -> CRITICAL inside debounce_seconds must fire immediately
+        with patch("ui.alert_manager.time.monotonic", return_value=20.0):
+            changed2, state2, msg2 = am.evaluate("gpu_temp", 87.0, 75.0, 85.0)
+        self.assertTrue(changed2)
+        self.assertEqual(state2, AlertState.CRITICAL)
+        self.assertEqual(msg2, "GPU_TEMP Critical: 87.0°C")
+        mock_cb.assert_called_once_with("gpu_temp", "GPU_TEMP Critical: 87.0°C", AlertState.CRITICAL)
+
+    def test_nan_and_inf_readings_ignored(self):
+        mock_cb = MagicMock()
+        am = AlertManager(notification_callback=mock_cb)
+
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            changed, state, msg = am.evaluate("cpu", bad, 80.0, 90.0)
+            self.assertFalse(changed)
+            self.assertEqual(state, AlertState.NORMAL)
+            self.assertIsNone(msg)
+        mock_cb.assert_not_called()
+
+        # Also must not clear an existing alert
+        am.evaluate("cpu", 95.0, 80.0, 90.0)
+        changed, state, msg = am.evaluate("cpu", math.nan, 80.0, 90.0)
+        self.assertFalse(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+        self.assertIsNone(msg)
+
+    def test_game_mode_dnd_suppresses_critical_notifications_by_default(self):
+        mock_cb = MagicMock()
+        am = AlertManager(notification_callback=mock_cb, game_mode=True)
+        self.assertFalse(am.allow_critical_in_game_mode)
+
+        changed, state, msg = am.evaluate("gpu_temp", 90.0, 75.0, 85.0)
+        self.assertTrue(changed)
+        self.assertEqual(state, AlertState.CRITICAL)
+        self.assertEqual(msg, "GPU_TEMP Critical: 90.0°C")
+        mock_cb.assert_not_called()
+
+        # Disabling Game Mode restores critical notification delivery
+        am2 = AlertManager(notification_callback=mock_cb, game_mode=True, allow_critical_in_game_mode=True)
+        changed2, state2, _ = am2.evaluate("gpu_temp", 90.0, 75.0, 85.0)
+        self.assertTrue(changed2)
+        self.assertEqual(state2, AlertState.CRITICAL)
         mock_cb.assert_called_once()
 
 

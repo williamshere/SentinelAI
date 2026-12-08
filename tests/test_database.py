@@ -78,10 +78,107 @@ class TestDatabase(unittest.TestCase):
         self.assertIn("High CPU usage", alerts[0]["message"])
 
     def test_prune_old_records(self):
-        self.db.insert_alert("test_key", "info", "Test info message")
+        with self.db._get_connection() as conn:
+            conn.execute(
+                "INSERT INTO telemetry_snapshots (timestamp, cpu_usage, ram_percent, ram_used_gb, disk_percent) "
+                "VALUES (datetime('now', '-10 days'), 15.0, 40.0, 8.0, 30.0);"
+            )
+            conn.execute(
+                "INSERT INTO system_alerts (timestamp, alert_key, severity, message) "
+                "VALUES (datetime('now', '-10 days'), 'old_key', 'warning', 'Old alert');"
+            )
+            conn.commit()
+        self.db.insert_snapshot({"cpu": {"usage": 20.0}, "ram": {"percent": 50.0, "used": 8 * (1024 ** 3)}, "disk": {"percent": 35.0}})
+        self.db.insert_alert("recent_key", "info", "Recent alert")
+
         deleted_snapshots, deleted_alerts = self.db.prune_old_records(retention_days=7)
-        self.assertIsInstance(deleted_snapshots, int)
-        self.assertIsInstance(deleted_alerts, int)
+        self.assertEqual(deleted_snapshots, 1)
+        self.assertEqual(deleted_alerts, 1)
+        self.assertEqual(len(self.db.get_recent_metrics(minutes=60)), 1)
+        alerts = self.db.get_recent_alerts(limit=10)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]["alert_key"], "recent_key")
+
+    def test_synchronous_normal_pragma_on_connection(self):
+        with self.db._get_connection() as conn:
+            sync_mode = conn.execute("PRAGMA synchronous;").fetchone()[0]
+            # SQLite NORMAL = 1
+            self.assertEqual(sync_mode, 1)
+
+    def test_corrupt_db_recovery_quarantines_db_and_sidecars(self):
+        from unittest.mock import patch as _patch
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_db = Path(tmp) / "corrupt.db"
+            bad_db.write_bytes(b"not a valid sqlite database")
+            wal = Path(f"{bad_db}-wal")
+            shm = Path(f"{bad_db}-shm")
+            wal.write_bytes(b"stale wal bytes")
+            shm.write_bytes(b"stale shm bytes")
+
+            recovered = DatabaseManager(db_path=bad_db)
+            self.assertTrue(bad_db.exists())
+            self.assertFalse(wal.exists())
+            self.assertFalse(shm.exists())
+            quarantined = list(Path(tmp).glob("corrupt.db.corrupt.*"))
+            self.assertTrue(any(not p.name.endswith(("-wal", "-shm")) for p in quarantined))
+            self.assertGreater(recovered.insert_alert("recovered", "info", "ok"), 0)
+
+        with tempfile.TemporaryDirectory() as tmp2:
+            wal_db = Path(tmp2) / "wal_corrupt.db"
+            wal_db.write_bytes(b"corrupt")
+            Path(f"{wal_db}-wal").write_bytes(b"stale wal")
+            Path(f"{wal_db}-shm").write_bytes(b"stale shm")
+
+            orig_create = DatabaseManager._create_schema
+            calls = {"n": 0}
+
+            def fail_first_create(self_db):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise sqlite3.DatabaseError("database disk image is malformed")
+                return orig_create(self_db)
+
+            with _patch.object(DatabaseManager, "_create_schema", fail_first_create):
+                DatabaseManager(db_path=wal_db)
+
+            quarantined2 = list(Path(tmp2).glob("wal_corrupt.db.corrupt.*"))
+            self.assertTrue(any(not p.name.endswith(("-wal", "-shm")) for p in quarantined2))
+            self.assertTrue(any(p.name.endswith("-wal") for p in quarantined2))
+            self.assertTrue(any(p.name.endswith("-shm") for p in quarantined2))
+
+    def test_insert_snapshot_handles_none_and_unavailable_gpu(self):
+        row_id = self.db.insert_snapshot({
+            "cpu": {"usage": None, "frequency": None, "temperature": 0.0, "temp_available": False, "power_watts": None},
+            "ram": {"percent": None, "used": None},
+            "disk": {"percent": None},
+            "gpu": {"available": False, "usage": 99.0, "temperature": 77.0, "power_watts": 250.0, "vram_used": 8 * (1024 ** 3)},
+        })
+        self.assertGreater(row_id, 0)
+        with self.db._get_connection() as conn:
+            row = dict(conn.execute("SELECT * FROM telemetry_snapshots WHERE id = ?;", (row_id,)).fetchone())
+        self.assertEqual(row["cpu_usage"], 0.0)
+        self.assertIsNone(row["cpu_freq"])
+        self.assertIsNone(row["cpu_temp"])
+        self.assertIsNone(row["cpu_power_watts"])
+        self.assertEqual(row["ram_percent"], 0.0)
+        self.assertEqual(row["ram_used_gb"], 0.0)
+        self.assertEqual(row["disk_percent"], 0.0)
+        self.assertIsNone(row["gpu_usage"])
+        self.assertIsNone(row["gpu_temp"])
+        self.assertIsNone(row["gpu_power_watts"])
+        self.assertEqual(row["gpu_vram_used_gb"], 0.0)
+
+    def test_tie_breaking_orders_by_id_desc(self):
+        with self.db._get_connection() as conn:
+            for key in ("first", "second", "third"):
+                conn.execute(
+                    "INSERT INTO system_alerts (timestamp, alert_key, severity, message) "
+                    "VALUES ('2026-01-01 12:00:00', ?, 'info', 'msg');",
+                    (key,),
+                )
+            conn.commit()
+        alerts = self.db.get_recent_alerts(limit=3)
+        self.assertEqual([a["alert_key"] for a in alerts], ["third", "second", "first"])
 
     def test_schema_migration_idempotent(self):
         """Simulate older database schema without cpu_temp and verify non-destructive migration."""

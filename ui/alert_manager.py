@@ -28,14 +28,15 @@ class AlertManager:
         debounce_seconds: float = 60.0,
         notification_callback: Callable[[str, str, AlertState], None] | None = None,
         game_mode: bool = False,
+        allow_critical_in_game_mode: bool = False,
     ):
         self.hysteresis_delta = hysteresis_delta
         self.debounce_seconds = debounce_seconds
         self.notification_callback = notification_callback
         self.game_mode: bool = game_mode
-        self.allow_critical_in_game_mode: bool = True
+        self.allow_critical_in_game_mode: bool = allow_critical_in_game_mode
         self._states: dict[str, AlertState] = {}
-        self._last_fired: dict[str, float] = {}
+        self._last_fired: dict[tuple[str, AlertState], float] = {}
 
     def set_notification_callback(self, callback: Callable[[str, str, AlertState], None] | None):
         self.notification_callback = callback
@@ -56,35 +57,45 @@ class AlertManager:
         prev_state = self._states.get(metric_key, AlertState.NORMAL)
         if current_value is None:
             return False, prev_state, None
-        val = float(current_value)
+        try:
+            val = float(current_value)
+        except (TypeError, ValueError):
+            return False, prev_state, None
         if not math.isfinite(val):
             return False, prev_state, None
         new_state = prev_state
         message = None
         unit = "°C" if "temp" in metric_key.lower() else "%"
+        delta = self.hysteresis_delta
 
         if val >= crit_threshold:
             new_state = AlertState.CRITICAL
-        elif val >= warn_threshold:
-            if prev_state != AlertState.CRITICAL:
+        elif prev_state == AlertState.CRITICAL:
+            if val < (warn_threshold - delta):
+                new_state = AlertState.NORMAL
+            elif val < (crit_threshold - delta):
                 new_state = AlertState.WARNING
-        elif val < (warn_threshold - self.hysteresis_delta):
-            new_state = AlertState.NORMAL
-        elif prev_state == AlertState.CRITICAL and val < (crit_threshold - self.hysteresis_delta):
+            else:
+                new_state = AlertState.CRITICAL
+        elif val >= warn_threshold:
             new_state = AlertState.WARNING
+        elif val < (warn_threshold - delta):
+            new_state = AlertState.NORMAL
 
         if new_state != prev_state:
             self._states[metric_key] = new_state
 
-            # Time-based debounce: suppress repeat WARNING/CRITICAL chatter for
-            # a metric that re-fires inside the cooldown window.  Recovery
-            # ("Normalized") messages always go through.
+            # Time-based debounce: suppress repeat chatter at the same severity
+            # inside the cooldown window, while allowing WARNING -> CRITICAL
+            # escalations to notify immediately. Recovery ("Normalized") always
+            # goes through.
             if new_state in (AlertState.WARNING, AlertState.CRITICAL):
                 now = time.monotonic()
-                last = self._last_fired.get(metric_key)
+                fire_key = (metric_key, new_state)
+                last = self._last_fired.get(fire_key)
                 if last is not None and now - last < self.debounce_seconds:
                     return False, new_state, None
-                self._last_fired[metric_key] = now
+                self._last_fired[fire_key] = now
 
             if new_state == AlertState.CRITICAL:
                 message = f"{metric_key.upper()} Critical: {val:.1f}{unit}"

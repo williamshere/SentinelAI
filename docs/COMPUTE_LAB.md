@@ -6,12 +6,14 @@ Open **Compute Lab** for timed CPU, GPU, or combined tests with usage charts. CP
 
 ## Optional GPU support
 
-From the supported Python environment, run:
+From the supported Python environment (`.venv313`, created with `uv`), run:
 
 ```powershell
-python -m pip install -e ".[gpu]"
-python app.py
+uv pip install --python .\.venv313\Scripts\python.exe -e ".[gpu]"
+.\.venv313\Scripts\python.exe app.py
 ```
+
+If using a standard `venv` with `pip` active, `python -m pip install -e ".[gpu]"` works equivalently.
 
 A compatible GPU and vendor OpenCL driver are required. CPU-only OpenCL devices are excluded. When NVIDIA monitoring is active, compute must uniquely match that GPU by name. Ambiguous matches are rejected. Install the GPU extra before building an executable to bundle GPU support. Windows packaging and real GPU execution require verification on that hardware.
 

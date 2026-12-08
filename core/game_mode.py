@@ -120,14 +120,22 @@ class GameModeManager:
             import os
 
             # 1. Fast PID verification if game already running
+            tracked_pid_died = False
             if self.is_active and self.active_pid:
+                expected_proc = (self.current_process or "").lower()
                 if psutil.pid_exists(self.active_pid):
                     try:
                         p = psutil.Process(self.active_pid)
-                        if p.is_running() and p.status() != getattr(psutil, "STATUS_ZOMBIE", "zombie"):
+                        if (
+                            p.is_running()
+                            and p.status() != getattr(psutil, "STATUS_ZOMBIE", "zombie")
+                            and (p.name() or "").lower() == expected_proc
+                        ):
                             return True, self.current_game, self.current_process
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         pass
+                self.active_pid = None
+                tracked_pid_died = True
 
             # 2. Fast foreground window check on Windows (<0.005 ms, zero stutter)
             if os.name == "nt":
@@ -148,9 +156,9 @@ class GameModeManager:
                 except Exception:
                     pass
 
-            # 3. Rate-limited process tree scan (only run every 10s if not found)
+            # 3. Rate-limited process tree scan (only run every 10s unless tracked PID died)
             now = time.time()
-            if (now - self._last_full_scan_time) < 10.0:
+            if not tracked_pid_died and (now - self._last_full_scan_time) < 10.0:
                 if self.is_active:
                     return True, self.current_game, self.current_process
                 return False, None, None
@@ -218,11 +226,11 @@ class GameModeManager:
         Ingests real-time metrics during an active gaming session.
         Calculates thermal stress, detects throttling incidents, and accumulates statistics.
         """
-        if not self.is_active:
+        if not self.is_active or not isinstance(metrics, dict):
             return
 
-        cpu = metrics.get("cpu", {})
-        gpu = metrics.get("gpu", {})
+        cpu = metrics.get("cpu") or {}
+        gpu = metrics.get("gpu") or {}
 
         cpu_temp = float(cpu.get("temperature", 0.0) or 0.0)
         gpu_temp = float(gpu.get("temperature", 0.0) or 0.0)
@@ -254,6 +262,7 @@ class GameModeManager:
         self.is_active = True
         self.current_game = game_title
         self.current_process = process_name
+        self.session_id = None
         self.session_start_time = datetime.datetime.now(datetime.timezone.utc)
         self.samples.clear()
         self.throttle_incidents = 0
@@ -285,7 +294,7 @@ class GameModeManager:
 
         end_time = datetime.datetime.now(datetime.timezone.utc)
         start_time = self.session_start_time or end_time
-        duration = int((end_time - start_time).total_seconds())
+        duration = max(0, int((end_time - start_time).total_seconds()))
 
         hours, remainder = divmod(duration, 3600)
         minutes, seconds = divmod(remainder, 60)
@@ -381,6 +390,7 @@ class GameModeManager:
         self.current_game = None
         self.current_process = None
         self.session_id = None
+        self.active_pid = None
         self.samples.clear()
 
         logger.info(f"🏁 Game Mode ended. Duration: {duration_str}, Max GPU Temp: {max_gpu_temp}°C")

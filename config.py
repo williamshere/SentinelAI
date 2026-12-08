@@ -7,6 +7,8 @@ frozen bundles (assets resolve from the bundle dir; the database and logs
 always live next to the executable / project root so they stay writable).
 """
 from pathlib import Path
+import json as _json
+import os as _os
 import sys
 
 # Runtime directory resolution for source execution and PyInstaller bundles
@@ -20,13 +22,33 @@ else:
 
 ASSETS_DIR = BUNDLE_DIR / "assets"
 
-# Project paths
-DATABASE_PATH = BASE_DIR / "database" / "sentinel.db"
-LOGS_DIR = BASE_DIR / "logs"
 
-# Ensure runtime directories exist
-DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
-LOGS_DIR.mkdir(parents=True, exist_ok=True)
+def _resolve_runtime_dirs() -> tuple[Path, Path]:
+    """Ensure database and log directories exist, falling back to LocalAppData if BASE_DIR is read-only."""
+    candidates = [BASE_DIR]
+    local_app_data = _os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "SentinelAI")
+    try:
+        candidates.append(Path.home() / ".sentinel_ai")
+    except Exception:
+        pass
+
+    for root in candidates:
+        db_dir = root / "database"
+        logs_dir = root / "logs"
+        try:
+            db_dir.mkdir(parents=True, exist_ok=True)
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            return db_dir / "sentinel.db", logs_dir
+        except OSError:
+            continue
+
+    return BASE_DIR / "database" / "sentinel.db", BASE_DIR / "logs"
+
+
+# Project paths
+DATABASE_PATH, LOGS_DIR = _resolve_runtime_dirs()
 
 # Telemetry is intentionally low-impact by default.  Hardware values do not need
 # 60 updates/minute, and a two-second cadence avoids competing with games and
@@ -42,6 +64,8 @@ WMI_SENSOR_INTERVAL_SECONDS = 15.0
 THRESHOLDS = {
     "cpu_high": 80.0,
     "cpu_critical": 90.0,
+    "cpu_temp_high": 80.0,
+    "cpu_temp_critical": 90.0,
     "ram_high": 80.0,
     "ram_critical": 90.0,
     "disk_high": 85.0,
@@ -70,8 +94,7 @@ AUTO_DIAGNOSTICS_ENABLED = False
 # Local LLM Inference Server Configuration
 # LLM_BACKEND: "auto" (attempts LM Studio on 1234 first, falls back to Ollama on 11434), "lm_studio", or "ollama"
 LLM_BACKEND = "auto"
-import json as _json
-import os as _os
+
 
 def _load_lm_studio_token() -> str:
     # 1. Explicit env vars (documented)
@@ -84,21 +107,27 @@ def _load_lm_studio_token() -> str:
     #    (works when user disables server auth). If that fails the user should
     #    either create a Server API key in LM Studio Settings -> Local Server
     #    and set LM_STUDIO_API_KEY, or turn off "Require API key".
+    try:
+        home_dir = Path.home()
+    except Exception:
+        return ""
+
     _candidates = [
-        Path.home() / ".lmstudio" / ".internal" / "server-tokens.json",
-        Path.home() / ".lmstudio" / "server-config.json",
+        home_dir / ".lmstudio" / ".internal" / "server-tokens.json",
+        home_dir / ".lmstudio" / "server-config.json",
     ]
     for _p in _candidates:
         try:
             if _p.exists():
                 _data = _json.loads(_p.read_text(encoding="utf-8"))
+                if not isinstance(_data, dict):
+                    continue
                 _tok = _data.get("token") or _data.get("apiKey") or _data.get("api_key")
                 if isinstance(_tok, str) and _tok.strip():
                     return _tok.strip()
-                if isinstance(_data, dict):
-                    for _v in _data.values():
-                        if isinstance(_v, dict) and _v.get("token"):
-                            return str(_v["token"]).strip()
+                for _v in _data.values():
+                    if isinstance(_v, dict) and _v.get("token"):
+                        return str(_v["token"]).strip()
         except Exception:
             pass
     return ""
