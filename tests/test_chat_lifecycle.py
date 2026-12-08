@@ -79,8 +79,10 @@ def test_active_result_updates_history_and_clear_generation_prevents_resurrectio
 
 
 def test_qt_queued_late_response_is_ignored():
+    import os
     import threading
     import time
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QObject, QThread, Signal
     from PySide6.QtWidgets import QApplication
 
