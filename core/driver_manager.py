@@ -5,13 +5,52 @@ detects driver versioning and age, and provides one-click update actions.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import logging
 import os
+import re
 import subprocess
 from typing import Any
 
 logger = logging.getLogger("sentinel.drivers")
+
+
+def _parse_driver_date(raw_value: Any) -> str:
+    """Normalize DriverDate values (YYYY-MM-DD, /Date(ms)/, or DMTF YYYYMMDD...) to YYYY-MM-DD."""
+    if not raw_value:
+        return "Unknown"
+    text = str(raw_value).strip()
+    if not text:
+        return "Unknown"
+
+    iso_match = re.match(r"^(\d{4})-(\d{2})-(\d{2})(?:$|T|\s)", text)
+    if iso_match:
+        date_part = f"{iso_match.group(1)}-{iso_match.group(2)}-{iso_match.group(3)}"
+        try:
+            datetime.strptime(date_part, "%Y-%m-%d")
+            return date_part
+        except ValueError:
+            return "Unknown"
+
+    ms_match = re.match(r"^/Date\((-?\d+)(?:[+-]\d+)?\)/$", text)
+    if ms_match:
+        try:
+            ms = int(ms_match.group(1))
+            return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+        except (OSError, OverflowError, ValueError):
+            return "Unknown"
+
+    dmtf_match = re.match(r"^(\d{4})(\d{2})(\d{2})", text)
+    if dmtf_match:
+        date_part = f"{dmtf_match.group(1)}-{dmtf_match.group(2)}-{dmtf_match.group(3)}"
+        try:
+            datetime.strptime(date_part, "%Y-%m-%d")
+            return date_part
+        except ValueError:
+            return "Unknown"
+
+    return "Unknown"
 
 
 class DriverManager:
@@ -32,9 +71,9 @@ class DriverManager:
             ps_cmd = """
             try {
                 $categories = @("Display", "Net", "MEDIA", "SCSIAdapter", "System", "hdc")
-                $drivers = Get-CimInstance -ClassName Win32_PnPSignedDriver | Where-Object { 
+                $drivers = Get-CimInstance -ClassName Win32_PnPSignedDriver | Where-Object {
                     $_.DeviceClass -in $categories -and $_.DeviceName -ne $null
-                } | Select-Object DeviceName, DeviceClass, DriverVersion, DriverDate, Manufacturer, IsSigned -First 40
+                } | Sort-Object DeviceClass, DeviceName | Select-Object DeviceName, DeviceClass, DriverVersion, @{Name='DriverDate'; Expression={if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('yyyy-MM-dd') } else { $null }}}, Manufacturer, IsSigned
                 $drivers | ConvertTo-Json -Compress
             } catch {
                 Write-Output "[]"
@@ -66,9 +105,7 @@ class DriverManager:
             ver = item.get("DriverVersion") or "N/A"
             mfg = item.get("Manufacturer") or "Unknown"
 
-            # Parse date
-            raw_date = str(item.get("DriverDate") or "")
-            date_str = raw_date[:10] if len(raw_date) >= 10 else "Unknown"
+            date_str = _parse_driver_date(item.get("DriverDate"))
 
             # Determine category
             category = "System"
@@ -114,7 +151,12 @@ class DriverManager:
         if os.name != "nt":
             return False
         try:
-            os.system("start devmgmt.msc")
+            if hasattr(os, "startfile"):
+                os.startfile("devmgmt.msc")
+            else:
+                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                subprocess.Popen(["mmc.exe", "devmgmt.msc"], creationflags=flags)
             return True
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Failed to launch Device Manager: {e}")
             return False

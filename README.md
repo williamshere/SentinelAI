@@ -46,37 +46,50 @@ For CPU/GPU workloads, saved settings, thermal controls, and result export, see 
 
 | View | What you see |
 |---|---|
-| **Overview** | Metric cards (CPU / RAM / Disk / GPU) with live values and progress bars, PC Health Score, live telemetry chart, recent alerts timeline, AI diagnostics card, threat & incident feed |
+| **Overview** | Metric cards (CPU / RAM / Disk / GPU / Network) with live values and progress bars, Quick Tools bar, PC Health Score, live telemetry chart, recent alerts timeline, AI diagnostics card, threat & incident feed |
+| **Threats** | Active threat & incident feed |
 | **Logs** | Full event journal (telemetry notes, diagnostics runs, alerts) |
 | **Alerts** | Historical + active threshold violations, loaded from SQLite |
 | **Ask Sentinel** | Chat with the local model; telemetry, predictive data, recent sessions, and alerts are injected as context automatically |
-| **Threats** | Active threat & incident feed |
-| **Processes** | Per-process CPU and resident memory usage |
-| **Settings** | Hardware architecture, AI engine status, polling intervals, alert thresholds, auto-start toggle, driver audit |
+| **Settings** | Live saved controls (`settings.json` for intervals, thresholds, and Compute Lab limits), hardware architecture, AI engine status, auto-start toggle, driver audit |
+| **History** | Long-range telemetry trends queried from SQLite with gaming session markers, summary stats, and CSV export |
+| **Processes** | Live per-process CPU and resident memory usage |
+| **Compute Lab** | Timed CPU, GPU (OpenCL), or combined throughput workloads with live usage charts, thermal safety limits, and JSON result export |
 
-## Configuration (`config.py`)
+## Configuration (`config.py` and `settings.json`)
 
-All tunables live in one place: refresh intervals (`UI_REFRESH_INTERVAL_MS`, `DB_LOG_INTERVAL_MS`), WMI cache (`WMI_SENSOR_INTERVAL_SECONDS`), alert thresholds (`THRESHOLDS`), debounce (`ALERT_DEBOUNCE_SECONDS`), snapshot retention (`RETENTION_DAYS`, auto-pruned on startup), auto-diagnostics (`AUTO_DIAGNOSTICS_ENABLED`, `AUTO_DIAG_COOLDOWN_SECONDS`), and the local-LLM backend (`LLM_BACKEND`: `"auto"` tries LM Studio on `:1234`, then Ollama on `:11434`; `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`). Optional `HARDWARE_PROFILE` values in `config.py` let you supply CPU, motherboard, cooler, GPU, and storage models when sensors cannot detect them. The rough SSD lifespan estimate uses configurable `SSD_RATED_TBW_ESTIMATE` and `SSD_DAILY_WRITE_GB_ESTIMATE` assumptions; set these to match the drive and typical workload, and treat any resulting projection as approximate.
+`config.py` supplies the baseline defaults in one place: refresh intervals (`UI_REFRESH_INTERVAL_MS`, `DB_LOG_INTERVAL_MS`), WMI cache (`WMI_SENSOR_INTERVAL_SECONDS`), alert thresholds (`THRESHOLDS`), debounce (`ALERT_DEBOUNCE_SECONDS`), snapshot retention (`RETENTION_DAYS`, auto-pruned on startup), auto-diagnostics (`AUTO_DIAGNOSTICS_ENABLED`, `AUTO_DIAG_COOLDOWN_SECONDS`), and the local-LLM backend (`LLM_BACKEND`: `"auto"` tries LM Studio on `:1234`, then Ollama on `:11434`; `OLLAMA_MODEL`, `OLLAMA_TIMEOUT_SECONDS`).
 
-For AI answers, start the LM Studio local server with a model available, or start Ollama and install the configured `OLLAMA_MODEL`. If LM Studio requires authentication, set the `LM_STUDIO_API_KEY` environment variable before launching SentinelAI. If neither server responds, the app identifies the connection problem and provides rule-based guidance instead. Administrator access alone does not provide CPU temperature readings: LibreHardwareMonitor must also be running with its sensor interface available.
+Runtime preferences saved from **Settings** are stored in `settings.json` next to `app.py` (or next to `SentinelAI.exe` in packaged builds) and take precedence over `config.py` defaults for monitoring/snapshot intervals, alert thresholds, and Compute Lab duration/worker/duty-cycle/temperature limits. Invalid or missing `settings.json` falls back cleanly to `config.py` defaults.
+
+Optional `HARDWARE_PROFILE` values in `config.py` let you supply CPU, motherboard, cooler, GPU, and storage models when sensors cannot detect them. The rough SSD lifespan estimate uses configurable `SSD_RATED_TBW_ESTIMATE` and `SSD_DAILY_WRITE_GB_ESTIMATE` assumptions; set these to match the drive and typical workload, and treat any resulting projection as approximate.
+
+For AI answers, start the LM Studio local server with a model available, or start Ollama and install the configured `OLLAMA_MODEL`. If LM Studio requires authentication, set the `LM_STUDIO_API_KEY` environment variable (or run `set_lm_token.ps1`) before launching SentinelAI. If neither server responds, the app identifies the connection problem and provides rule-based guidance instead. Administrator access alone does not provide CPU temperature readings: LibreHardwareMonitor must also be running with its sensor interface available.
 
 ## Project structure
 
 ```
-app.py               Entry point → ui.dashboard.main()
-config.py            Centralized settings (single source of truth)
-sensors/             cpu, gpu, ram, disk, storage_health — each returns a dict,
-                     each degrades to {"available": False} when its backend is missing
-core/                game_mode, autostart, driver_manager, utilities
+app.py               Entry point → ui.dashboard.main() (and --compute-worker)
+config.py            Baseline defaults & path resolution (source + frozen exe)
+sentinel.spec        PyInstaller build spec (--onedir, --onefile, --debug-console)
+build_exe.py         Python packaging pipeline wrapper
+build_windows_exe.bat One-click Windows packaging script
+run_sentinel.bat     Windows launcher (.venv313 / .venv / pyside6_env)
+set_lm_token.ps1     Helper to save & test LM_STUDIO_API_KEY
+sync_updates.ps1     Optional file verification, pytest, build, and launch helper
+sensors/             cpu, gpu, ram, disk, network, processes, storage_health —
+                     each returns a dict and degrades gracefully when unavailable
+core/                autostart, compute, driver_manager, game_mode, settings,
+                     utilities
 database/            SQLite manager (telemetry snapshots, alerts, gaming sessions,
                      hardware baselines, predictive events)
-ai/                  analyzer (diagnostics worker), chat_engine (Ask Sentinel),
-                     health (health score), predictive (cooling/SSD models),
-                     prompts, recommendations
-ui/                  dashboard (all views), chart_widget, alert_manager, theme
+ai/                  analyzer, chat_engine, health, llm, predictive, prompts,
+                     recommendations
+ui/                  dashboard (all views), chart_widget, alert_manager,
+                     preferences, stress_lab, theme
 tests/               pytest suite (Windows-only tests skip cleanly elsewhere)
 assets/              sentinel.ico
-docs/                packaging guide, security notes
+docs/                COMPUTE_LAB.md, PACKAGING_GUIDE.md, security_ideas.md
 ```
 
 ## Privacy posture

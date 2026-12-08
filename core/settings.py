@@ -20,6 +20,8 @@ DEFAULTS = {
 
 
 def validate(data):
+    if not isinstance(data, dict):
+        raise ValueError("Settings data must be a mapping")
     result = dict(DEFAULTS, thresholds=dict(DEFAULTS["thresholds"]))
     ranges = {"refresh_ms": (1000, 10000), "snapshot_ms": (10000, 300000),
               "stress_seconds": (5, 300), "stress_workers": (1, min(32, os.cpu_count() or 1)),
@@ -29,13 +31,16 @@ def validate(data):
         if type(value) is not int or not lo <= value <= hi:
             raise ValueError(f"{key} must be between {lo} and {hi}")
         result[key] = value
-    for key, value in data.get("thresholds", {}).items():
+    thresholds = data.get("thresholds", {})
+    if not isinstance(thresholds, dict):
+        raise ValueError("thresholds must be a mapping")
+    for key, value in thresholds.items():
         if key not in THRESHOLDS:
             continue
         if type(value) not in (int, float) or not 1 <= value <= (1e12 if key == "network_high" else 100):
             raise ValueError(f"Invalid threshold: {key}")
         result["thresholds"][key] = float(value)
-    for prefix in ("cpu", "ram", "disk", "gpu_temp"):
+    for prefix in ("cpu", "cpu_temp", "ram", "disk", "gpu_temp"):
         if result["thresholds"][prefix + "_high"] >= result["thresholds"][prefix + "_critical"]:
             raise ValueError(f"{prefix}: warning must be below critical")
     return result
@@ -54,12 +59,20 @@ def save_settings(data, path=SETTINGS_PATH):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        try:
+            stream = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with stream:
             json.dump(result, stream, indent=2)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)
     finally:
         if os.path.exists(name):
-            os.unlink(name)
+            try:
+                os.unlink(name)
+            except OSError:
+                pass
     return result

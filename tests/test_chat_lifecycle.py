@@ -24,6 +24,7 @@ def harness():
         btn_chat_send=Mock(), chat_input=Mock(), _append_chat_bubble=Mock(),
         chat_watchdog=Mock(), sender=Mock(),
     )
+    window._reset_chat_input_state = lambda: SentinelDashboard._reset_chat_input_state(window)
     return window
 
 
@@ -95,6 +96,7 @@ def test_qt_queued_late_response_is_ignored():
             self.release.wait(3)
             self.response_ready.emit({'content': 'finished'})
     class Window(QObject):
+        _reset_chat_input_state = SentinelDashboard._reset_chat_input_state
         _on_chat_timeout = SentinelDashboard._on_chat_timeout
         _on_chat_finished = SentinelDashboard._on_chat_finished
         _on_chat_response_ready = SentinelDashboard._on_chat_response_ready

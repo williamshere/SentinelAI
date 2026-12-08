@@ -120,6 +120,44 @@ class TestAutoStart(unittest.TestCase):
             self.assertTrue(success2)
             self.assertFalse(is_now_on2)
 
+    @patch("core.autostart.is_autostart_enabled", return_value=False)
+    @patch("core.autostart.enable_autostart", return_value=(False, "Permission denied"))
+    def test_toggle_autostart_preserves_disabled_state_on_failure(self, _mock_enable, _mock_is_on):
+        success, is_now_on, msg = toggle_autostart(app_path="app.py")
+        self.assertFalse(success)
+        self.assertFalse(is_now_on)
+        self.assertIn("Permission denied", msg)
+
+    @patch("core.autostart.is_autostart_enabled", return_value=True)
+    @patch("core.autostart.disable_autostart", return_value=(False, "Access denied"))
+    def test_toggle_autostart_preserves_enabled_state_on_failure(self, _mock_disable, _mock_is_on):
+        success, is_now_on, msg = toggle_autostart()
+        self.assertFalse(success)
+        self.assertTrue(is_now_on)
+        self.assertIn("Access denied", msg)
+
+    def test_linux_desktop_rejects_control_chars_and_escapes_exec(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            with patch("core.autostart.os.name", "posix"), \
+                 patch("core.autostart.Path", type(fake_home)), \
+                 patch.object(type(fake_home), "home", return_value=fake_home), \
+                 patch.object(sys, "frozen", False, create=True):
+                ok_bad, msg_bad = enable_autostart(app_path="/tmp/bad\nExec=evil")
+                self.assertFalse(ok_bad)
+                self.assertIn("control", msg_bad.lower())
+
+                special_app = fake_home / "100% $app" / "app.py"
+                special_app.parent.mkdir(parents=True, exist_ok=True)
+                special_app.write_text("# test", encoding="utf-8")
+                ok_good, _ = enable_autostart(app_path=special_app, start_minimized=True)
+                self.assertTrue(ok_good)
+                desktop = (fake_home / ".config" / "autostart" / "SentinelAI.desktop").read_text(encoding="utf-8")
+                exec_line = [ln for ln in desktop.splitlines() if ln.startswith("Exec=")][0]
+                self.assertIn("100%% \\$app", exec_line)
+                self.assertTrue(exec_line.endswith(" --minimized"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ai.chat_engine import BASE_SYSTEM_INSTRUCTIONS, ChatEngine
+from ai.chat_engine import BASE_SYSTEM_INSTRUCTIONS, ChatEngine, ChatWorker
 
 
 class TestChatEngine(unittest.TestCase):
@@ -34,7 +34,7 @@ class TestChatEngine(unittest.TestCase):
             "gpu": {"name": "Example GPU", "usage": 45.0, "temperature": 52.0, "vram_used": 4 * 1024**3, "vram_total": 12 * 1024**3,
                     "power_watts": 140.0, "clock_mhz": 2400, "available": True},
             "ram": {"percent": 42.0, "used": 13.4 * 1024**3, "total": 32 * 1024**3},
-            "disk": {"percent": 65.0},
+            "disk": {"percent": 65.0, "mount": "D:\\"},
         }
         predictive_data = {
             "cooling_efficiency": 96.5,
@@ -43,13 +43,14 @@ class TestChatEngine(unittest.TestCase):
             "ssd_years": 48.0,
         }
         recent_sessions = [
-            {"game_title": "Overwatch 2", "duration_seconds": 1800, "max_gpu_temp": 64.0, "max_cpu_temp": 62.0, "max_gpu_power_watts": 210.0}
+            {"game_title": "Overwatch 2", "duration_seconds": 1850.7, "max_gpu_temp": 64.0, "max_cpu_temp": 62.0, "max_gpu_power_watts": 210.0}
         ]
 
         context = self.engine.build_system_context(
             metrics=metrics,
             predictive_data=predictive_data,
             recent_sessions=recent_sessions,
+            alerts=[{"severity": None, "message": "Test alert"}],
         )
 
         self.assertIn("Example GPU", context)
@@ -58,15 +59,27 @@ class TestChatEngine(unittest.TestCase):
         self.assertNotIn("RTX 5070", context)
         self.assertIn("48.0°C", context)
         self.assertIn("96.5%", context)
-        self.assertIn("Overwatch 2", context)
+        self.assertIn("Overwatch 2 (30 mins)", context)
+        self.assertIn("Disk (D:\\): 65.0%", context)
+        self.assertIn("[INFO] Test alert", context)
 
-    def test_system_context_tolerates_unavailable_predictive_values(self):
+    def test_system_context_tolerates_none_and_unavailable_values(self):
+        metrics = {
+            "cpu": {"usage": None, "frequency": None, "temperature": None, "power_watts": None},
+            "gpu": {"available": True, "name": None, "usage": None, "temperature": None, "vram_used": None, "vram_total": None, "power_watts": None, "clock_mhz": None},
+            "ram": {"percent": None, "used": None, "total": None},
+            "disk": {"percent": None, "mount": None},
+        }
         context = self.engine.build_system_context(
-            predictive_data={"thermal_resistance": None, "hotspot_delta": None}
+            metrics=metrics,
+            predictive_data={"thermal_resistance": None, "hotspot_delta": None},
+            recent_sessions=[{"game_title": "Test", "duration_seconds": "120.5"}],
         )
 
         self.assertIn("Cooling assessment unavailable", context)
         self.assertIn("GPU hotspot sensor unavailable", context)
+        self.assertIn("Disk (/): 0.0%", context)
+        self.assertIn("Test (2 mins)", context)
 
     def test_multi_turn_history_and_clear(self):
         self.assertEqual(len(self.engine.history), 0)
@@ -106,6 +119,8 @@ class TestChatEngine(unittest.TestCase):
     @patch("ai.chat_engine.is_port_open", return_value=True)
     @patch("urllib.request.urlopen")
     def test_lm_studio_successful_query(self, mock_urlopen, mock_probe):
+        discovery_cm = MagicMock()
+        discovery_cm.read.return_value = json.dumps({"data": [{"id": "gemma-2-9b-it"}]}).encode("utf-8")
 
         mock_response_data = {
             "id": "chatcmpl-test",
@@ -119,10 +134,10 @@ class TestChatEngine(unittest.TestCase):
                 }
             ]
         }
-        mock_cm = MagicMock()
-        mock_cm.status = 200
-        mock_cm.read.return_value = json.dumps(mock_response_data).encode("utf-8")
-        mock_urlopen.return_value.__enter__.return_value = mock_cm
+        completion_cm = MagicMock()
+        completion_cm.status = 200
+        completion_cm.read.return_value = json.dumps(mock_response_data).encode("utf-8")
+        mock_urlopen.return_value.__enter__.side_effect = [discovery_cm, completion_cm]
 
         res = self.engine.ask("How is my cooler doing?", system_context="Context info")
         self.assertTrue(res["success"])
@@ -132,13 +147,31 @@ class TestChatEngine(unittest.TestCase):
 
     @patch("ai.chat_engine.is_port_open", return_value=False)
     def test_heuristic_offline_fallback(self, mock_probe):
-        # Hermetic: no real socket connects, so this passes whether or not
-        # LM Studio / Ollama happen to be running on the test machine.
-        res = self.engine.ask("What is my GPU status?", system_context="Context info")
+        # Offline fallback answers must NOT pollute multi-turn LLM history.
+        ctx = self.engine.build_system_context(
+            metrics={
+                "cpu": {"usage": 20.0, "temperature": 55.0},
+                "gpu": {"available": True, "name": "Test GPU", "usage": 75.0, "temperature": 68.0},
+                "ram": {"percent": 40.0},
+                "disk": {"percent": 50.0},
+            }
+        )
+        res = self.engine.ask("What is my GPU status?", system_context=ctx)
         self.assertTrue(res["success"])
         self.assertIn("manufacturer limits", res["content"])
+        self.assertIn("Test GPU", res["content"])
         self.assertEqual(res["source"], "Sentinel Core (Built-in Diagnostics)")
-        self.assertEqual(len(self.engine.history), 2)
+        self.assertEqual(len(self.engine.history), 0)
+
+    @patch("ai.chat_engine.is_port_open", return_value=False)
+    def test_heuristic_reply_reflects_configured_backend_and_port(self, mock_probe):
+        self.engine.backend = "ollama"
+        self.engine.ollama_url = "http://example.test:22111"
+        self.engine.model = "llama3:8b"
+        res = self.engine.ask("Check system stability", system_context="- CPU: 40.0% usage")
+        self.assertIn("example.test:22111", res["content"])
+        self.assertIn("llama3:8b", res["content"])
+        self.assertIn("CPU: 40.0% usage", res["content"])
 
     @patch("ai.chat_engine.is_port_open", return_value=True)
     @patch("urllib.request.urlopen")
@@ -164,6 +197,7 @@ class TestChatEngine(unittest.TestCase):
         result = self.engine.ask("Hello", "context")
         self.assertIn("authentication", result["content"])
         self.assertIn("Local AI unavailable", result["content"])
+        self.assertEqual(len(self.engine.history), 0)
 
     @patch("ai.chat_engine.is_port_open", return_value=True)
     def test_status_uses_configured_backend_and_address(self, mock_probe):
@@ -172,6 +206,24 @@ class TestChatEngine(unittest.TestCase):
         status = self.engine.get_server_status()
         mock_probe.assert_called_once_with("example.test", 22111, timeout=0.15)
         self.assertEqual(status["active_backend"], "Ollama")
+
+    def test_status_returns_false_on_invalid_url(self):
+        self.engine.lm_studio_url = "not-a-valid-url"
+        self.engine.ollama_url = "ftp://bad-scheme:11434"
+        status = self.engine.get_server_status()
+        self.assertFalse(status["lm_studio"])
+        self.assertFalse(status["ollama"])
+        self.assertEqual(status["active_backend"], "Offline Engine")
+
+    @patch("ai.chat_engine.is_port_open")
+    def test_chat_worker_abort_skips_inference_and_emission(self, mock_probe):
+        worker = ChatWorker(self.engine, "Hello", "Context")
+        received = []
+        worker.response_ready.connect(received.append)
+        worker.abort()
+        worker.run()
+        mock_probe.assert_not_called()
+        self.assertEqual(received, [])
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@
 ui/chart_widget.py - Real-time rolling hardware telemetry chart.
 """
 from collections import deque
+import math
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout
@@ -16,10 +17,21 @@ except Exception:  # theme is cosmetic; never block charting
     _H_BG, _H_ACCENT, _H_LIGHT = "#000000", "#2563eb", "#38bdf8"
 
 
+def _clamp_percent(value) -> float:
+    """Convert telemetry value to a finite float clamped to [0.0, 100.0]."""
+    try:
+        f = float(0.0 if value is None else value)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(f):
+        return 0.0
+    return max(0.0, min(100.0, f))
+
+
 class TelemetryChartWidget(QFrame):
     def __init__(self, title: str = "Performance History (Trailing 60s)", max_points: int = 60):
         super().__init__()
-        self.max_points = max_points
+        self.max_points = max(1, int(max_points))
         self.setObjectName("chartCard")
         self.setStyleSheet("""
             #chartCard {
@@ -31,9 +43,9 @@ class TelemetryChartWidget(QFrame):
         """)
 
         # Data buffers (0-100%)
-        self.cpu_data: deque[float] = deque(maxlen=max_points)
-        self.ram_data: deque[float] = deque(maxlen=max_points)
-        self.gpu_data: deque[float] = deque(maxlen=max_points)
+        self.cpu_data: deque[float] = deque(maxlen=self.max_points)
+        self.ram_data: deque[float] = deque(maxlen=self.max_points)
+        self.gpu_data: deque[float] = deque(maxlen=self.max_points)
 
         # Layout & Legend
         layout = QVBoxLayout(self)
@@ -60,9 +72,9 @@ class TelemetryChartWidget(QFrame):
 
     def add_snapshot(self, cpu_val: float, ram_val: float, gpu_val: float):
         """Append a real-time data point and repaint the chart."""
-        self.cpu_data.append(max(0.0, min(100.0, float(cpu_val or 0.0))))
-        self.ram_data.append(max(0.0, min(100.0, float(ram_val or 0.0))))
-        self.gpu_data.append(max(0.0, min(100.0, float(gpu_val or 0.0))))
+        self.cpu_data.append(_clamp_percent(cpu_val))
+        self.ram_data.append(_clamp_percent(ram_val))
+        self.gpu_data.append(_clamp_percent(gpu_val))
         self.update()
 
     def load_history(self, records: list[dict]):
@@ -72,13 +84,9 @@ class TelemetryChartWidget(QFrame):
         self.gpu_data.clear()
 
         for row in records[-self.max_points:]:
-            cpu = row.get("cpu_usage")
-            ram = row.get("ram_percent")
-            gpu = row.get("gpu_usage")
-
-            self.cpu_data.append(float(cpu if cpu is not None else 0.0))
-            self.ram_data.append(float(ram if ram is not None else 0.0))
-            self.gpu_data.append(float(gpu if gpu is not None else 0.0))
+            self.cpu_data.append(_clamp_percent(row.get("cpu_usage")))
+            self.ram_data.append(_clamp_percent(row.get("ram_percent")))
+            self.gpu_data.append(_clamp_percent(row.get("gpu_usage")))
         self.update()
 
     def paintEvent(self, event):
@@ -113,7 +121,7 @@ class TelemetryChartWidget(QFrame):
     def _draw_series(self, painter: QPainter, data: deque, color: QColor, x_off: int, y_off: int, w: int, h: int):
         pen = QPen(color, 2)
         painter.setPen(pen)
-        step_x = w / (self.max_points - 1)
+        step_x = w / max(1, self.max_points - 1)
 
         path = QPainterPath()
         start_idx = self.max_points - len(data)
@@ -170,7 +178,10 @@ class HistoryChartWidget(QFrame):
         for ts, value in points or []:
             try:
                 t = ts if hasattr(ts, "strftime") else _dt.strptime(str(ts), "%Y-%m-%d %H:%M:%S")
-                parsed.append((t, float(value)))
+                fval = float(value)
+                if not math.isfinite(fval):
+                    continue
+                parsed.append((t, fval))
             except (TypeError, ValueError):
                 continue
         self._points = parsed
