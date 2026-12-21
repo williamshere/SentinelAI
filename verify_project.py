@@ -18,8 +18,9 @@ CORE_PROJECT_MANIFEST = {
         "pyproject.toml",
         "sentinel.spec",
         "build_exe.py",
-        "build_windows_exe.bat",
-        "run_sentinel.bat",
+        "run_sentinel.py",
+        "set_lm_token.py",
+        "sync_updates.py",
         "verify_project.py",
     ],
     "AI Engine (ai/)": [

@@ -23,7 +23,7 @@ Ensure the following tools are installed in your Windows environment:
 * Python 3.11–3.13 (Python 3.13 in `.venv313` recommended, with `Add Python to PATH` enabled if using system Python). Python 3.14+ is **not** supported because PySide6 Qt bindings crash on Windows.
 * Microsoft Visual C++ Redistributable (2015–2022).
 * Virtual environment (`.venv313`, `.venv`, or `pyside6_env`) with required runtime and build dependencies:
-  ```powershell
+  ```console
   uv pip install --python .\.venv313\Scripts\python.exe -r Requirements.txt
   uv pip install --python .\.venv313\Scripts\python.exe pyinstaller Pillow
   ```
@@ -33,28 +33,17 @@ Ensure the following tools are installed in your Windows environment:
 
 ## 3. Quick-Start Compilation
 
-### Method A: One-Click Batch Script (Recommended)
-Simply double-click `build_windows_exe.bat` or run it from PowerShell:
-```cmd
-build_windows_exe.bat
-```
-Pass `--no-pause` for non-interactive/CI runs, or `--onefile` / `--debug-console` as needed. The script will:
-1. Detect and activate `.venv313`, `.venv`, or `pyside6_env` (in that order).
-2. Validate Python 3.11–3.13 before installing any packages.
-3. Verify PyInstaller and Pillow installation.
-4. Execute `build_exe.py` using `sentinel.spec`, rendering `assets/sentinel.ico` if missing and preparing `--onedir` writable folders.
-
-### Method B: Manual Python CLI
-Run `build_exe.py` directly with Python (all modes use `sentinel.spec`):
-```powershell
+### Python CLI
+Run `build_exe.py` directly with the supported virtual environment (all modes use `sentinel.spec`):
+```console
 # Standard Directory Distribution (Recommended: fast launch, modular)
-python build_exe.py
+.\.venv313\Scripts\python.exe build_exe.py
 
 # Single Portable Executable (--onefile)
-python build_exe.py --onefile
+.\.venv313\Scripts\python.exe build_exe.py --onefile
 
 # Windowed build vs. Diagnostic Console build (--debug-console)
-python build_exe.py --debug-console
+.\.venv313\Scripts\python.exe build_exe.py --debug-console
 ```
 
 ---
@@ -88,7 +77,7 @@ Sentinel AI can read motherboard and CPU thermal telemetry from LibreHardwareMon
 The compiled `SentinelAI.exe` integrates natively with the Windows Shell:
 * **System Tray Minimization**: Closing or minimizing the window tucks Sentinel AI into the Windows notification tray.
 * **Auto-Start on Boot**: Inside **Settings ⚙️**, clicking **"Enable Auto-Start on Boot"** writes the exact executable path (`dist\SentinelAI\SentinelAI.exe --minimized`) to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-* **Diagnostic Console (`--debug-console`)**: Standard builds use `console=False` (no stdout/stderr console window). To inspect live background sensor output or debug Ollama / LM Studio connections in a console window, rebuild with `python build_exe.py --debug-console` and run `dist/SentinelAI/Run_Debug_Console.bat` (or launch `SentinelAI.exe` from a terminal).
+* **Diagnostic Console (`--debug-console`)**: Standard builds use `console=False` (no stdout/stderr console window). To inspect live background sensor output or debug Ollama / LM Studio connections in a console window, rebuild with `python build_exe.py --debug-console` and launch `dist/SentinelAI/SentinelAI.exe` directly or from a terminal.
 
 ---
 

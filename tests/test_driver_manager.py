@@ -5,7 +5,7 @@ Validates driver inventory scanning, subsystem categorization, and PnP update tr
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
@@ -68,8 +68,7 @@ class TestDriverManager(unittest.TestCase):
             "Unknown",
         ])
 
-    def test_scan_drivers_mocked_powershell_no_first_40_truncation(self):
-        import json as _json
+    def test_scan_drivers_mocked_wmi_has_no_truncation(self):
         payload = [
             {
                 "DeviceName": f"Device {i}",
@@ -80,14 +79,55 @@ class TestDriverManager(unittest.TestCase):
             }
             for i in range(50)
         ]
-        mock_res = MagicMock(stdout=_json.dumps(payload), returncode=0)
         with patch("core.driver_manager.os.name", "nt"), \
-             patch("core.driver_manager.subprocess.run", return_value=mock_res) as mock_run:
+             patch.object(self.dm, "_query_wmi_drivers", return_value=payload) as mock_query:
             drivers = self.dm.scan_drivers()
         self.assertEqual(len(drivers), 50)
         self.assertEqual(drivers[-1]["category"], "Display / GPU")
-        ps_cmd = mock_run.call_args.args[0][-1]
-        self.assertNotIn("-First 40", ps_cmd)
+        mock_query.assert_called_once_with()
+
+    def test_query_wmi_drivers_filters_and_cleans_com(self):
+        class Driver:
+            def __init__(self, name, device_class):
+                self.DeviceName = name
+                self.DeviceClass = device_class
+                self.DriverVersion = "1.0"
+                self.DriverDate = "20260815000000.000000-000"
+                self.Manufacturer = "Test"
+                self.IsSigned = True
+
+        class WmiModule:
+            @staticmethod
+            def WMI():
+                class Cim:
+                    @staticmethod
+                    def Win32_PnPSignedDriver():
+                        return [
+                            Driver("GPU", "Display"),
+                            Driver("Ignored", "Mouse"),
+                        ]
+                return Cim()
+
+        class PythoncomModule:
+            initialized = False
+            uninitialized = False
+
+            @classmethod
+            def CoInitialize(cls):
+                cls.initialized = True
+
+            @classmethod
+            def CoUninitialize(cls):
+                cls.uninitialized = True
+
+        modules = __import__("sys").modules
+        with patch.dict(modules, {"wmi": WmiModule, "pythoncom": PythoncomModule}):
+            drivers = self.dm._query_wmi_drivers()
+
+        self.assertEqual(len(drivers), 1)
+        self.assertEqual(drivers[0]["DeviceName"], "GPU")
+        self.assertTrue(PythoncomModule.initialized)
+        self.assertTrue(PythoncomModule.uninitialized)
 
     def test_launch_device_manager_uses_startfile_and_handles_failure(self):
         with patch("core.driver_manager.os.name", "posix"):
