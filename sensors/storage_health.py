@@ -1,15 +1,13 @@
 """Low-frequency Windows storage reliability telemetry.
 
-The query is cached per drive because spawning PowerShell repeatedly is expensive.
-When Windows does not expose SMART data, the result explicitly identifies itself as
-an unavailable baseline instead of pretending it is a measured value.
+The query is cached per drive because CIM storage enumeration is relatively
+expensive. When Windows does not expose SMART data, the result explicitly
+identifies itself as unavailable instead of pretending it is a measured value.
 """
 from __future__ import annotations
 
-import json
 import math
 import os
-import subprocess
 import threading
 import time
 from typing import Any
@@ -76,8 +74,66 @@ def _normalize_media_type(value: Any) -> str:
     return text or "Unknown"
 
 
+def _wmi_value(instance: Any, name: str, default: Any = None) -> Any:
+    return getattr(instance, name, default)
+
+
+def _query_windows_storage(letter: str) -> dict[str, Any]:
+    """Query Windows Storage CIM classes without an external PowerShell process."""
+    import pythoncom
+    import wmi
+
+    initialized = False
+    try:
+        pythoncom.CoInitialize()
+        initialized = True
+        storage = wmi.WMI(namespace=r"root\Microsoft\Windows\Storage")
+
+        partitions = storage.MSFT_Partition(DriveLetter=letter)
+        if not partitions:
+            return {}
+        disk_number = _wmi_value(partitions[0], "DiskNumber")
+        if disk_number is None:
+            return {}
+
+        physical_disks = storage.MSFT_PhysicalDisk(DeviceId=str(disk_number))
+        if not physical_disks:
+            return {}
+        physical_disk = physical_disks[0]
+
+        counters: list[Any] = []
+        try:
+            counters = list(
+                physical_disk.associators(
+                    wmi_association_class="MSFT_PhysicalDiskToStorageReliabilityCounter"
+                )
+            )
+        except Exception:
+            try:
+                counters = list(storage.MSFT_StorageReliabilityCounter(DeviceId=str(disk_number)))
+            except Exception:
+                counters = []
+
+        if not counters:
+            return {}
+        counter = counters[0]
+        return {
+            "Model": _wmi_value(physical_disk, "FriendlyName"),
+            "MediaType": _wmi_value(physical_disk, "MediaType"),
+            "Wear": _wmi_value(counter, "Wear"),
+            "Temperature": _wmi_value(counter, "Temperature"),
+            "PowerOnHours": _wmi_value(counter, "PowerOnHours"),
+            "UnsafeShutdowns": _wmi_value(counter, "UnsafeShutdowns"),
+            "ReadErrors": _wmi_value(counter, "ReadErrorsTotal"),
+            "WriteErrors": _wmi_value(counter, "WriteErrorsTotal"),
+        }
+    finally:
+        if initialized:
+            pythoncom.CoUninitialize()
+
+
 def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) -> dict[str, Any]:
-    """Return cached Windows reliability data without creating a visible shell."""
+    """Return cached Windows reliability data queried through Python WMI bindings."""
     letter = _normalize_drive_letter(drive_letter)
     if letter is None:
         return _fallback("invalid_drive")
@@ -97,31 +153,8 @@ def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) ->
             _cache[letter] = (time.monotonic(), result_data)
         return dict(result_data)
 
-    command = (
-        "$ErrorActionPreference='Stop'; "
-        f"$p=Get-Partition -DriveLetter '{letter}'; "
-        "$d=Get-Disk -Number $p.DiskNumber; "
-        "$pd=Get-PhysicalDisk | Where-Object {$_.DeviceId -eq $d.Number} | Select-Object -First 1; "
-        "$r=Get-StorageReliabilityCounter -PhysicalDisk $pd; "
-        "$us=if ($r.PSObject.Properties['UnsafeShutdowns']) { $r.UnsafeShutdowns } else { $null }; "
-        "[pscustomobject]@{Model=$pd.FriendlyName;MediaType=$pd.MediaType;Wear=$r.Wear;Temperature=$r.Temperature;PowerOnHours=$r.PowerOnHours;UnsafeShutdowns=$us;ReadErrors=$r.ReadErrorsTotal;WriteErrors=$r.WriteErrorsTotal}|ConvertTo-Json -Compress"
-    )
     try:
-        run_kwargs = {"capture_output": True, "text": True, "timeout": 5.0}
-        startupinfo_cls = getattr(subprocess, "STARTUPINFO", None)
-        if startupinfo_cls is not None:
-            startupinfo = startupinfo_cls()
-            startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
-            startupinfo.wShowWindow = 0
-            run_kwargs["startupinfo"] = startupinfo
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", None)
-        if creationflags is not None:
-            run_kwargs["creationflags"] = creationflags
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", command],
-            **run_kwargs,
-        )
-        raw = json.loads(proc.stdout) if proc.returncode == 0 and proc.stdout.strip() else {}
+        raw = _query_windows_storage(letter)
         if not isinstance(raw, dict) or not raw:
             result_data = _fallback("windows_storage_api_unavailable")
         else:
