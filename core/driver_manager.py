@@ -6,7 +6,6 @@ detects driver versioning and age, and provides one-click update actions.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
 import logging
 import os
 import re
@@ -67,35 +66,42 @@ class DriverManager:
         Returns a structured list of driver objects.
         """
         if os.name == "nt":
-            # 1. Query Win32_PnPSignedDriver via PowerShell JSON
-            ps_cmd = """
-            try {
-                $categories = @("Display", "Net", "MEDIA", "SCSIAdapter", "System", "hdc")
-                $drivers = Get-CimInstance -ClassName Win32_PnPSignedDriver | Where-Object {
-                    $_.DeviceClass -in $categories -and $_.DeviceName -ne $null
-                } | Sort-Object DeviceClass, DeviceName | Select-Object DeviceName, DeviceClass, DriverVersion, @{Name='DriverDate'; Expression={if ($_.DriverDate) { ([datetime]$_.DriverDate).ToString('yyyy-MM-dd') } else { $null }}}, Manufacturer, IsSigned
-                $drivers | ConvertTo-Json -Compress
-            } catch {
-                Write-Output "[]"
-            }
-            """
             try:
-                res = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
-                    capture_output=True,
-                    text=True,
-                    timeout=8.0,
-                    creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
-                )
-                output = res.stdout.strip()
-                if output and (output.startswith("[") or output.startswith("{")):
-                    raw = json.loads(output)
-                    items = [raw] if isinstance(raw, dict) else raw
-                    return self._format_driver_entries(items)
+                return self._format_driver_entries(self._query_wmi_drivers())
             except Exception as e:
-                logger.debug(f"PowerShell driver query error: {e}")
+                logger.debug(f"WMI driver query error: {e}")
 
         return []
+
+    @staticmethod
+    def _query_wmi_drivers() -> list[dict[str, Any]]:
+        """Read signed drivers directly through Python WMI bindings."""
+        import pythoncom
+        import wmi
+
+        categories = {"DISPLAY", "NET", "MEDIA", "SCSIADAPTER", "SYSTEM", "HDC"}
+        initialized = False
+        try:
+            pythoncom.CoInitialize()
+            initialized = True
+            items = []
+            for driver in wmi.WMI().Win32_PnPSignedDriver():
+                device_class = str(getattr(driver, "DeviceClass", "") or "")
+                device_name = str(getattr(driver, "DeviceName", "") or "")
+                if device_class.upper() not in categories or not device_name:
+                    continue
+                items.append({
+                    "DeviceName": device_name,
+                    "DeviceClass": device_class,
+                    "DriverVersion": str(getattr(driver, "DriverVersion", "") or ""),
+                    "DriverDate": getattr(driver, "DriverDate", None),
+                    "Manufacturer": str(getattr(driver, "Manufacturer", "") or ""),
+                    "IsSigned": bool(getattr(driver, "IsSigned", False)),
+                })
+            return sorted(items, key=lambda item: (item["DeviceClass"], item["DeviceName"]))
+        finally:
+            if initialized:
+                pythoncom.CoUninitialize()
 
     def _format_driver_entries(self, raw_items: list[dict]) -> list[dict[str, Any]]:
         results = []

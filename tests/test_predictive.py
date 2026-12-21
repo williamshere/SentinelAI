@@ -3,7 +3,6 @@ tests/test_predictive.py - Comprehensive unit tests for Sentinel AI Predictive H
 Covers thermal degradation calculations, 360mm AIO calibration, GPU hotspot evaluation,
 NVMe lifespan projections, and SQLite database baseline persistence.
 """
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -164,25 +163,22 @@ class TestPredictiveEngine(unittest.TestCase):
 
     def test_storage_health_sensor(self):
         import sensors.storage_health as storage_health
-        completed = MagicMock(
-            returncode=0,
-            stdout=json.dumps({
-                "Model": "Mock NVMe SSD",
-                "MediaType": "SSD",
-                "Wear": 4,
-                "Temperature": 38,
-                "PowerOnHours": 1200,
-                "ReadErrors": 0,
-                "WriteErrors": 0,
-            }),
-        )
+        payload = {
+            "Model": "Mock NVMe SSD",
+            "MediaType": "SSD",
+            "Wear": 4,
+            "Temperature": 38,
+            "PowerOnHours": 1200,
+            "ReadErrors": 0,
+            "WriteErrors": 0,
+        }
         with (
             patch.object(storage_health, "_cache", {}),
             patch.object(storage_health.os, "name", "nt"),
-            patch.object(storage_health.subprocess, "run", return_value=completed) as mock_run,
+            patch.object(storage_health, "_query_windows_storage", return_value=payload) as mock_query,
         ):
             sh = get_storage_health("C:", force_refresh=True)
-        mock_run.assert_called_once()
+        mock_query.assert_called_once_with("C")
         self.assertEqual(sh["model"], "Mock NVMe SSD")
         self.assertEqual(sh["wear_percent"], 4.0)
         self.assertEqual(sh["health_percent"], 96.0)

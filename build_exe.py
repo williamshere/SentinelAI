@@ -144,36 +144,6 @@ def resolve_work_dir(custom_workpath: str | None = None) -> Path | None:
     return temp_root / "SentinelAI_build_work"
 
 
-def _write_debug_launcher(dist_dir: Path, debug_console: bool):
-    """Creates a diagnostic launcher script whose instructions match the build mode."""
-    debug_bat = dist_dir / "Run_Debug_Console.bat"
-    lines = [
-        "@echo off",
-        "title Sentinel AI - Diagnostic Launcher",
-        'cd /d "%~dp0"',
-    ]
-    if debug_console:
-        lines.extend([
-            "echo Starting Sentinel AI with diagnostic console enabled...",
-            "SentinelAI.exe %*",
-            "echo.",
-            "echo Sentinel AI exited with code %errorlevel%.",
-            "pause",
-        ])
-    else:
-        lines.extend([
-            "echo Note: This build uses console=False ^(windowed GUI subsystem^).",
-            "echo Live stdout/stderr requires rebuilding with: python build_exe.py --debug-console",
-            "echo Launching SentinelAI.exe ^(check logs\\ for persisted log files if configured^)...",
-            "SentinelAI.exe %*",
-            "if %errorlevel% neq 0 (",
-            "    echo Sentinel AI exited with error code %errorlevel%.",
-            "    pause",
-            ")",
-        ])
-    debug_bat.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
 def run_build(
     onefile: bool = False,
     clean: bool = True,
@@ -231,7 +201,6 @@ def run_build(
         (dist_dir / "logs").mkdir(exist_ok=True)
         if assets_dir.exists():
             shutil.copytree(assets_dir, dist_dir / "assets", dirs_exist_ok=True)
-        _write_debug_launcher(dist_dir, debug_console=debug_console)
         print(f" [OK] Writable runtime folders configured in: {dist_dir}")
 
     print_step("Build Complete")

@@ -13,7 +13,7 @@ SentinelAI is configured for low-impact monitoring: telemetry refreshes every tw
 - **Predictive maintenance** — generic-reference cooling efficiency, GPU hotspot spread, and an explicitly rough SSD lifespan estimate when SMART wear data is available. SMART-unavailable readings remain unknown rather than being presented as healthy.
 - **Game Mode** — automatic detection of 25+ game executables (foreground-window check + throttled process scan, ~zero in-game overhead), Do-Not-Disturb alert suppression while gaming, and post-session reports (duration, peak temps, throttle events). Manual toggle available; turning it off returns to automatic detection.
 - **Ask Sentinel AI chat** — conversational diagnostics with live telemetry injected as context. Uses LM Studio (port 1234) or Ollama (port 11434) when available, with an instant offline heuristic engine otherwise.
-- **Driver audit** — enumerates installed drivers (GPU, chipset, audio, network, storage) via PowerShell/CIM, plus one-click PnP rescan and Device Manager.
+- **Driver audit** — enumerates installed drivers (GPU, chipset, audio, network, storage) through Python WMI bindings, plus one-click PnP rescan and Device Manager.
 - **Windows auto-start** — optional launch-minimized-to-tray on login (registry-based).
 - **Background-first design** — closing the window tucks the app into the system tray; telemetry, DB logging, and alerting continue. Sensors degrade gracefully (no NVIDIA GPU, no admin rights, unreachable LLM server).
 
@@ -21,14 +21,13 @@ SentinelAI is configured for low-impact monitoring: telemetry refreshes every tw
 
 Use Python 3.11–3.13. Python 3.14 is not supported by this project because the installed Qt bindings crash during import on that interpreter.
 
-```powershell
+```console
 uv venv --python 3.13 .venv313
-.\.venv313\Scripts\Activate.ps1
 uv pip install --python .\.venv313\Scripts\python.exe -r Requirements.txt
-python app.py
+.\.venv313\Scripts\python.exe app.py
 ```
 
-After setup, double-click `run_sentinel.bat` to launch the app with the supported environment.
+After setup, run `.\.venv313\Scripts\python.exe run_sentinel.py` to launch the app with the supported virtual environment.
 
 Run the test suite with `python -m pytest`. Keep local LLM inference manual unless the computer has confirmed spare CPU/GPU/RAM capacity; set `AUTO_DIAGNOSTICS_ENABLED = True` in `config.py` only if automatic analysis is desired.
 
@@ -64,7 +63,7 @@ Runtime preferences saved from **Settings** are stored in `settings.json` next t
 
 Optional `HARDWARE_PROFILE` values in `config.py` let you supply CPU, motherboard, cooler, GPU, and storage models when sensors cannot detect them. The rough SSD lifespan estimate uses configurable `SSD_RATED_TBW_ESTIMATE` and `SSD_DAILY_WRITE_GB_ESTIMATE` assumptions; set these to match the drive and typical workload, and treat any resulting projection as approximate.
 
-For AI answers, start the LM Studio local server with a model available, or start Ollama and install the configured `OLLAMA_MODEL`. If LM Studio requires authentication, set the `LM_STUDIO_API_KEY` environment variable (or run `set_lm_token.ps1`) before launching SentinelAI. If neither server responds, the app identifies the connection problem and provides rule-based guidance instead. Administrator access alone does not provide CPU temperature readings: LibreHardwareMonitor must also be running with its sensor interface available.
+For AI answers, start the LM Studio local server with a model available, or start Ollama and install the configured `OLLAMA_MODEL`. If LM Studio requires authentication, set the `LM_STUDIO_API_KEY` environment variable (or run `.\.venv313\Scripts\python.exe set_lm_token.py`) before launching SentinelAI. If neither server responds, the app identifies the connection problem and provides rule-based guidance instead. Administrator access alone does not provide CPU temperature readings: LibreHardwareMonitor must also be running with its sensor interface available.
 
 ## Project structure
 
@@ -73,10 +72,9 @@ app.py               Entry point → ui.dashboard.main() (and --compute-worker)
 config.py            Baseline defaults & path resolution (source + frozen exe)
 sentinel.spec        PyInstaller build spec (--onedir, --onefile, --debug-console)
 build_exe.py         Python packaging pipeline wrapper
-build_windows_exe.bat One-click Windows packaging script
-run_sentinel.bat     Windows launcher (.venv313 / .venv / pyside6_env)
-set_lm_token.ps1     Helper to save & test LM_STUDIO_API_KEY
-sync_updates.ps1     Optional file verification, pytest, build, and launch helper
+run_sentinel.py      Python launcher (.venv313 / .venv / pyside6_env)
+set_lm_token.py      Save and test LM_STUDIO_API_KEY through Python
+sync_updates.py      File verification, pytest, build, and launch helper
 sensors/             cpu, gpu, ram, disk, network, processes, storage_health —
                      each returns a dict and degrades gracefully when unavailable
 core/                autostart, compute, driver_manager, game_mode, settings,
