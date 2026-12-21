@@ -1,4 +1,4 @@
-﻿"""
+"""
 config.py - Centralized configuration for Sentinel AI.
 
 Single source of truth for paths, telemetry cadence, alert thresholds, and
