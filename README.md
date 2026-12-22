@@ -29,7 +29,14 @@ uv pip install --python .\.venv313\Scripts\python.exe -r Requirements.txt
 
 After setup, run `.\.venv313\Scripts\python.exe run_sentinel.py` to launch the app with the supported virtual environment.
 
-Run the test suite with `python -m pytest`. Keep local LLM inference manual unless the computer has confirmed spare CPU/GPU/RAM capacity; set `AUTO_DIAGNOSTICS_ENABLED = True` in `config.py` only if automatic analysis is desired.
+To install the development dependency (pytest) and run the test suite:
+
+```console
+uv pip install --python .\.venv313\Scripts\python.exe -r requirements-dev.txt
+.\.venv313\Scripts\python.exe -m pytest
+```
+
+Keep local LLM inference manual unless the computer has confirmed spare CPU/GPU/RAM capacity; set `AUTO_DIAGNOSTICS_ENABLED = True` in `config.py` only if automatic analysis is desired.
 
 <!-- coderabbit-ai-generated:v1 -->
 
