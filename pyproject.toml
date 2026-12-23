@@ -3,6 +3,7 @@ name = "sentinel-ai"
 version = "0.2.0"
 description = "Low-impact Windows hardware telemetry dashboard"
 requires-python = ">=3.11,<3.14"
+license = { text = "MIT" }
 dependencies = [
     "PySide6>=6.8.0,<6.13",
     "psutil>=5.9",

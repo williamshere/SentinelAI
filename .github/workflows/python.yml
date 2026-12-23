@@ -42,7 +42,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write
+      actions: read
 
     steps:
     - uses: actions/checkout@v4
@@ -58,69 +58,58 @@ jobs:
         python -m pip install -r Requirements.txt "pyinstaller>=6.4.0" "Pillow>=10.0"
     - name: Build standalone Windows executable
       run: python build_exe.py --onefile
-    - name: Check Azure Artifact Signing configuration
-      id: signing-config
-      shell: pwsh
-      env:
-        AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-        AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-        AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-        SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
-        SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT_NAME }}
-        CERT_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_CERT_PROFILE_NAME }}
-      run: |
-        $isPr = "${{ github.event_name }}" -eq "pull_request"
-        $configured = -not $isPr -and `
-          -not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID) -and `
-          -not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) -and `
-          -not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID) -and `
-          -not [string]::IsNullOrWhiteSpace($env:SIGNING_ENDPOINT) -and `
-          -not [string]::IsNullOrWhiteSpace($env:SIGNING_ACCOUNT) -and `
-          -not [string]::IsNullOrWhiteSpace($env:CERT_PROFILE)
-
-        if ($configured) {
-          "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "### Windows Signing: Enabled (Azure Artifact Signing)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-        } else {
-          "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "### Windows Signing: Skipped (unsigned artifact)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          if ($isPr) {
-            "Signing is disabled on pull_request events." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          } else {
-            "Set Azure secrets/variables to enable automatic Authenticode signing." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          }
-        }
-    - name: Authenticate to Azure (OIDC)
-      if: steps.signing-config.outputs.enabled == 'true'
-      uses: azure/login@v2
-      with:
-        client-id: ${{ secrets.AZURE_CLIENT_ID }}
-        tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-        subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-    - name: Sign executable with Azure Artifact Signing
-      if: steps.signing-config.outputs.enabled == 'true'
-      uses: azure/artifact-signing-action@v2
-      with:
-        endpoint: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
-        signing-account-name: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT_NAME }}
-        certificate-profile-name: ${{ vars.AZURE_ARTIFACT_SIGNING_CERT_PROFILE_NAME }}
-        files: ${{ github.workspace }}\dist\SentinelAI.exe
-        description: SentinelAI
-        exclude-environment-credential: true
-        exclude-azure-cli-credential: false
-    - name: Verify Authenticode signature
-      if: steps.signing-config.outputs.enabled == 'true'
-      shell: pwsh
-      run: |
-        $sig = Get-AuthenticodeSignature -FilePath "dist\SentinelAI.exe"
-        Write-Host "SentinelAI.exe: $($sig.Status) ($($sig.SignerCertificate.Subject))"
-        if ($sig.Status -ne "Valid") {
-          throw "Invalid Authenticode signature on dist\SentinelAI.exe: $($sig.Status)"
-        }
-    - name: Upload Windows executable artifact
+    - name: Upload unsigned Windows executable artifact
+      id: upload-unsigned-artifact
       uses: actions/upload-artifact@v4
       with:
         name: SentinelAI-windows-exe
         if-no-files-found: error
         retention-days: 14
         path: dist/SentinelAI.exe
+    - name: Check SignPath.io configuration
+      id: signpath-config
+      shell: pwsh
+      env:
+        SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+        SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+        SIGNPATH_SIGNING_POLICY_SLUG: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+      run: |
+        $isPr = "${{ github.event_name }}" -eq "pull_request"
+        $configured = -not $isPr -and `
+          -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -and `
+          -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID) -and `
+          -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_PROJECT_SLUG) -and `
+          -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_SIGNING_POLICY_SLUG)
+
+        if ($configured) {
+          "enabled=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "### Windows Signing: Enabled (SignPath.io)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+        } else {
+          "enabled=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "### Windows Signing: Skipped (unsigned artifact)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          if ($isPr) {
+            "Signing is disabled on pull_request events." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          } else {
+            "Set SignPath secret/variables after SignPath Foundation approval to enable automatic code signing." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          }
+        }
+    - name: Submit signing request to SignPath.io
+      if: steps.signpath-config.outputs.enabled == 'true'
+      uses: signpath/github-action-submit-signing-request@v3
+      with:
+        api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+        organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+        project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+        signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+        github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
+        wait-for-completion: true
+        output-artifact-directory: signed-artifacts
+    - name: Upload signed Windows executable artifact
+      if: steps.signpath-config.outputs.enabled == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: SentinelAI-windows-exe-signed
+        if-no-files-found: error
+        retention-days: 14
+        path: signed-artifacts
