@@ -100,3 +100,16 @@ docs/                COMPUTE_LAB.md, PACKAGING_GUIDE.md, security_ideas.md
 ## Privacy posture
 
 Local-first by design: SQLite database, logs, and config all live next to the app. The only network traffic the app ever initiates is `http://127.0.0.1:1234` / `:11434` when you use the AI chat or diagnostics with a local model server running. There is no telemetry upload, analytics, or update phoning-home.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+- Committers and reviewers: [@williamshere](https://github.com/williamshere)
+- Approvers: [@williamshere](https://github.com/williamshere)
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
