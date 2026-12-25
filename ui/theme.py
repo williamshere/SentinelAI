@@ -1,5 +1,6 @@
 from PySide6.QtGui import QColor
 
+
 class DashboardTheme:
     BG = QColor(18, 18, 18)
     PANEL = QColor(28, 28, 30)

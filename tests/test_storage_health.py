@@ -25,7 +25,11 @@ def test_unavailable_storage_fallback_keeps_health_unknown():
 def test_missing_wear_field_does_not_become_zero_wear():
     with (
         patch.object(storage_health.os, "name", "nt"),
-        patch.object(storage_health, "_query_windows_storage", return_value={"Model": "Example drive"}),
+        patch.object(
+            storage_health,
+            "_query_windows_storage",
+            return_value={"Model": "Example drive"},
+        ),
     ):
         result = storage_health.get_storage_health(force_refresh=True)
 
@@ -95,7 +99,11 @@ def test_storage_health_timeout_uses_short_retry_ttl():
                 {"Model": "Recovered SSD", "MediaType": 0, "Wear": 5},
             ],
         ),
-        patch.object(storage_health.time, "monotonic", side_effect=[100.0, 100.0, 110.0, 135.0, 135.0]),
+        patch.object(
+            storage_health.time,
+            "monotonic",
+            side_effect=[100.0, 100.0, 110.0, 135.0, 135.0],
+        ),
     ):
         failed = storage_health.get_storage_health("C:")
         cached_fail = storage_health.get_storage_health("C:")
@@ -122,7 +130,10 @@ def test_query_windows_storage_uses_cim_bindings(monkeypatch):
         MediaType = 4
 
         def associators(self, **kwargs):
-            assert kwargs["wmi_association_class"] == "MSFT_PhysicalDiskToStorageReliabilityCounter"
+            assert (
+                kwargs["wmi_association_class"]
+                == "MSFT_PhysicalDiskToStorageReliabilityCounter"
+            )
             return [Counter()]
 
     class Storage:

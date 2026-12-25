@@ -4,6 +4,7 @@ Monitors system processes for active games (e.g. Overwatch 2, Marvel Rivals),
 activates Do-Not-Disturb notification suppression, and aggregates high-fidelity
 thermal, power, and clock stability metrics for post-game performance reporting.
 """
+
 from __future__ import annotations
 
 import datetime
@@ -82,6 +83,7 @@ class GameModeManager:
     Manages Game Mode lifecycle, auto-detection of gaming executables,
     telemetry sampling during active sessions, and aggregation of session statistics.
     """
+
     def __init__(
         self,
         db_manager=None,
@@ -142,6 +144,7 @@ class GameModeManager:
                 try:
                     import ctypes
                     from ctypes import wintypes
+
                     user32 = ctypes.windll.user32
                     hwnd = user32.GetForegroundWindow()
                     if hwnd:
@@ -156,7 +159,8 @@ class GameModeManager:
                 except Exception:
                     pass
 
-            # 3. Rate-limited process tree scan (only run every 10s unless tracked PID died)
+            # 3. Rate-limited process tree scan (only run every 10s unless tracked PID
+            # died)
             now = time.time()
             if not tracked_pid_died and (now - self._last_full_scan_time) < 10.0:
                 if self.is_active:
@@ -170,7 +174,11 @@ class GameModeManager:
                     if pname in KNOWN_GAME_PROCESSES:
                         self.active_pid = proc.info.get("pid")
                         return True, KNOWN_GAME_PROCESSES[pname], pname
-                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                except (
+                    psutil.NoSuchProcess,
+                    psutil.AccessDenied,
+                    psutil.ZombieProcess,
+                ):
                     continue
         except ImportError:
             pass
@@ -197,7 +205,9 @@ class GameModeManager:
                 proc_name = None
 
         if desired_state and not self.is_active:
-            self._start_session(game_title or "Gaming Session", proc_name or "unknown.exe")
+            self._start_session(
+                game_title or "Gaming Session", proc_name or "unknown.exe"
+            )
         elif not desired_state and self.is_active:
             self._end_session()
 
@@ -222,10 +232,11 @@ class GameModeManager:
         self.manual_override = None
 
     def sample_telemetry(self, metrics: dict):
-        """
-        Ingests real-time metrics during an active gaming session.
-        Calculates thermal stress, detects throttling incidents, and accumulates statistics.
-        """
+        (
+            "\n        Ingests real-time metrics during an active gaming session.\n    "
+            "    Calculates thermal stress, detects throttling incidents, and "
+            "accumulates statistics.\n"
+        )
         if not self.is_active or not isinstance(metrics, dict):
             return
 
@@ -239,7 +250,8 @@ class GameModeManager:
         cpu_usage = float(cpu.get("usage", 0.0) or 0.0)
         gpu_usage = float(gpu.get("usage", 0.0) or 0.0)
 
-        # Detect throttling incidents (CPU >= 95°C or GPU >= 87°C on modern RTX/Intel chips).
+        # Detect throttling incidents (CPU >= 95°C or GPU >= 87°C on modern RTX/Intel
+        # chips).
         # Count rising edges only: one sustained thermal event is one incident,
         # not hundreds of per-sample hits.
         throttling = cpu_temp >= 95.0 or gpu_temp >= 87.0
@@ -247,15 +259,17 @@ class GameModeManager:
             self.throttle_incidents += 1
         self._was_throttling = throttling
 
-        self.samples.append({
-            "timestamp": datetime.datetime.now(datetime.timezone.utc),
-            "cpu_temp": cpu_temp,
-            "gpu_temp": gpu_temp,
-            "cpu_power": cpu_pwr,
-            "gpu_power": gpu_pwr,
-            "cpu_usage": cpu_usage,
-            "gpu_usage": gpu_usage,
-        })
+        self.samples.append(
+            {
+                "timestamp": datetime.datetime.now(datetime.timezone.utc),
+                "cpu_temp": cpu_temp,
+                "gpu_temp": gpu_temp,
+                "cpu_power": cpu_pwr,
+                "gpu_power": gpu_pwr,
+                "cpu_usage": cpu_usage,
+                "gpu_usage": gpu_usage,
+            }
+        )
 
     def _start_session(self, game_title: str, process_name: str):
         """Initializes state and hooks for a new gaming session."""
@@ -274,8 +288,7 @@ class GameModeManager:
         if self.db_manager:
             try:
                 self.session_id = self.db_manager.start_gaming_session(
-                    game_title=game_title,
-                    process_name=process_name
+                    game_title=game_title, process_name=process_name
                 )
             except Exception as e:
                 logger.warning(f"Failed to record game session start in db: {e}")
@@ -320,12 +333,18 @@ class GameModeManager:
         avg_gpu_pwr = round(sum(gpu_pwrs) / len(gpu_pwrs), 1) if gpu_pwrs else 0.0
         max_gpu_pwr = round(max(gpu_pwrs), 1) if gpu_pwrs else 0.0
 
-        avg_cpu_usage = round(sum(cpu_usages) / len(cpu_usages), 1) if cpu_usages else 0.0
+        avg_cpu_usage = (
+            round(sum(cpu_usages) / len(cpu_usages), 1) if cpu_usages else 0.0
+        )
         max_cpu_usage = round(max(cpu_usages), 1) if cpu_usages else 0.0
-        avg_gpu_usage = round(sum(gpu_usages) / len(gpu_usages), 1) if gpu_usages else 0.0
+        avg_gpu_usage = (
+            round(sum(gpu_usages) / len(gpu_usages), 1) if gpu_usages else 0.0
+        )
         max_gpu_usage = round(max(gpu_usages), 1) if gpu_usages else 0.0
 
-        thermal_headroom = round(max(0.0, 90.0 - max_gpu_temp), 1) if max_gpu_temp > 0 else 25.0
+        thermal_headroom = (
+            round(max(0.0, 90.0 - max_gpu_temp), 1) if max_gpu_temp > 0 else 25.0
+        )
 
         health_impact = 0.0
         if self.throttle_incidents > 0:
@@ -378,7 +397,7 @@ class GameModeManager:
                         "max_cpu_power_watts": max_cpu_pwr,
                         "throttle_incidents": self.throttle_incidents,
                         "health_score_impact": health_impact,
-                    }
+                    },
                 )
             except Exception as e:
                 logger.warning(f"Failed to record game session end in db: {e}")
@@ -393,7 +412,10 @@ class GameModeManager:
         self.active_pid = None
         self.samples.clear()
 
-        logger.info(f"🏁 Game Mode ended. Duration: {duration_str}, Max GPU Temp: {max_gpu_temp}°C")
+        logger.info(
+            f"🏁 Game Mode ended. Duration: {duration_str}, "
+            f"Max GPU Temp: {max_gpu_temp}°C"
+        )
         if self.on_game_end:
             try:
                 self.on_game_end(summary)
@@ -401,3 +423,4 @@ class GameModeManager:
                 pass
 
         return summary
+

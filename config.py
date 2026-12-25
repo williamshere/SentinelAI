@@ -6,6 +6,7 @@ local-LLM inference settings. Supports both source execution and PyInstaller
 frozen bundles (assets resolve from the bundle dir; the database and logs
 always live next to the executable / project root so they stay writable).
 """
+
 from pathlib import Path
 import json as _json
 import os as _os
@@ -24,7 +25,10 @@ ASSETS_DIR = BUNDLE_DIR / "assets"
 
 
 def _resolve_runtime_dirs() -> tuple[Path, Path]:
-    """Ensure database and log directories exist, falling back to LocalAppData if BASE_DIR is read-only."""
+    (
+        "Ensure database and log directories exist, falling back to LocalAppData if "
+        "BASE_DIR is read-only."
+    )
     candidates = [BASE_DIR]
     local_app_data = _os.environ.get("LOCALAPPDATA")
     if local_app_data:
@@ -92,7 +96,8 @@ AUTO_DIAG_COOLDOWN_SECONDS = 90
 AUTO_DIAGNOSTICS_ENABLED = False
 
 # Local LLM Inference Server Configuration
-# LLM_BACKEND: "auto" (attempts LM Studio on 1234 first, falls back to Ollama on 11434), "lm_studio", or "ollama"
+# LLM_BACKEND: "auto" (attempts LM Studio on 1234 first, falls back to Ollama on 11434),
+# "lm_studio", or "ollama"
 LLM_BACKEND = "auto"
 
 
@@ -132,6 +137,7 @@ def _load_lm_studio_token() -> str:
             pass
     return ""
 
+
 LM_STUDIO_API_KEY = _load_lm_studio_token()
 LM_STUDIO_URL = "http://localhost:1234/v1"
 OLLAMA_URL = "http://localhost:11434"
@@ -155,3 +161,4 @@ SSD_DAILY_WRITE_GB_ESTIMATE = 30.0
 # Chat UI watchdog: re-enable the input if a local inference call runs longer
 # than this.  The worker thread keeps running; only the UI is released.
 CHAT_WATCHDOG_SECONDS = 60
+

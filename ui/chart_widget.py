@@ -1,6 +1,7 @@
 """
 ui/chart_widget.py - Real-time rolling hardware telemetry chart.
 """
+
 from collections import deque
 import math
 from PySide6.QtCore import Qt
@@ -29,7 +30,9 @@ def _clamp_percent(value) -> float:
 
 
 class TelemetryChartWidget(QFrame):
-    def __init__(self, title: str = "Performance History (Trailing 60s)", max_points: int = 60):
+    def __init__(
+        self, title: str = "Performance History (Trailing 60s)", max_points: int = 60
+    ):
         super().__init__()
         self.max_points = max(1, int(max_points))
         self.setObjectName("chartCard")
@@ -83,7 +86,7 @@ class TelemetryChartWidget(QFrame):
         self.ram_data.clear()
         self.gpu_data.clear()
 
-        for row in records[-self.max_points:]:
+        for row in records[-self.max_points :]:
             self.cpu_data.append(_clamp_percent(row.get("cpu_usage")))
             self.ram_data.append(_clamp_percent(row.get("ram_percent")))
             self.gpu_data.append(_clamp_percent(row.get("gpu_usage")))
@@ -114,11 +117,26 @@ class TelemetryChartWidget(QFrame):
             return
 
         # Draw telemetry lines
-        self._draw_series(painter, self.cpu_data, QColor("#06b6d4"), left_offset, top_offset, w, h)
-        self._draw_series(painter, self.ram_data, QColor("#a855f7"), left_offset, top_offset, w, h)
-        self._draw_series(painter, self.gpu_data, QColor("#3b82f6"), left_offset, top_offset, w, h)
+        self._draw_series(
+            painter, self.cpu_data, QColor("#06b6d4"), left_offset, top_offset, w, h
+        )
+        self._draw_series(
+            painter, self.ram_data, QColor("#a855f7"), left_offset, top_offset, w, h
+        )
+        self._draw_series(
+            painter, self.gpu_data, QColor("#3b82f6"), left_offset, top_offset, w, h
+        )
 
-    def _draw_series(self, painter: QPainter, data: deque, color: QColor, x_off: int, y_off: int, w: int, h: int):
+    def _draw_series(
+        self,
+        painter: QPainter,
+        data: deque,
+        color: QColor,
+        x_off: int,
+        y_off: int,
+        w: int,
+        h: int,
+    ):
         pen = QPen(color, 2)
         painter.setPen(pen)
         step_x = w / max(1, self.max_points - 1)
@@ -137,6 +155,7 @@ class TelemetryChartWidget(QFrame):
                 path.lineTo(x, y)
 
         painter.drawPath(path)
+
 
 class HistoryChartWidget(QFrame):
     """Long-range history chart: one metric, blue-on-black, session bands."""
@@ -161,7 +180,9 @@ class HistoryChartWidget(QFrame):
         layout.setContentsMargins(10, 8, 10, 8)
         header = QHBoxLayout()
         self.title_label = QLabel(title)
-        self.title_label.setStyleSheet("font-size: 15px; font-weight: 600; color: #bfdbfe;")
+        self.title_label.setStyleSheet(
+            "font-size: 15px; font-weight: 600; color: #bfdbfe;"
+        )
         header.addWidget(self.title_label)
         self.span_label = QLabel("")
         self.span_label.setStyleSheet("font-size: 12px; color: #60a5fa;")
@@ -170,14 +191,20 @@ class HistoryChartWidget(QFrame):
         layout.addStretch()
         self.setMinimumHeight(260)
 
-    def set_series(self, points, sessions=None, range_start=None, range_end=None, unit=""):
+    def set_series(
+        self, points, sessions=None, range_start=None, range_end=None, unit=""
+    ):
         """Load [(timestamp_str, value)] plus gaming-session bands."""
         from datetime import datetime as _dt
 
         parsed = []
         for ts, value in points or []:
             try:
-                t = ts if hasattr(ts, "strftime") else _dt.strptime(str(ts), "%Y-%m-%d %H:%M:%S")
+                t = (
+                    ts
+                    if hasattr(ts, "strftime")
+                    else _dt.strptime(str(ts), "%Y-%m-%d %H:%M:%S")
+                )
                 fval = float(value)
                 if not math.isfinite(fval):
                     continue
@@ -190,8 +217,20 @@ class HistoryChartWidget(QFrame):
             try:
                 st = s.get("start_time")
                 en = s.get("end_time")
-                st = st if hasattr(st, "strftime") else _dt.strptime(str(st), "%Y-%m-%d %H:%M:%S")
-                en = None if not en else (en if hasattr(en, "strftime") else _dt.strptime(str(en), "%Y-%m-%d %H:%M:%S"))
+                st = (
+                    st
+                    if hasattr(st, "strftime")
+                    else _dt.strptime(str(st), "%Y-%m-%d %H:%M:%S")
+                )
+                en = (
+                    None
+                    if not en
+                    else (
+                        en
+                        if hasattr(en, "strftime")
+                        else _dt.strptime(str(en), "%Y-%m-%d %H:%M:%S")
+                    )
+                )
                 self._sessions.append((st, en, s.get("game_title", "Gaming session")))
             except (TypeError, ValueError):
                 continue
@@ -199,7 +238,9 @@ class HistoryChartWidget(QFrame):
         self._range_end = range_end
         self._unit = unit or ""
         if parsed:
-            self.span_label.setText(f"{parsed[0][0]:%Y-%m-%d %H:%M}  to  {parsed[-1][0]:%Y-%m-%d %H:%M}")
+            self.span_label.setText(
+                f"{parsed[0][0]:%Y-%m-%d %H:%M}  to  {parsed[-1][0]:%Y-%m-%d %H:%M}"
+            )
         else:
             self.span_label.setText("No data in range")
         self.update()
@@ -215,7 +256,11 @@ class HistoryChartWidget(QFrame):
             return
         if len(self._points) < 2:
             painter.setPen(QColor("#60a5fa"))
-            painter.drawText(left, top + 20, "Not enough data in this range yet - telemetry logs every 30 seconds.")
+            painter.drawText(
+                left,
+                top + 20,
+                "Not enough data in this range yet - telemetry logs every 30 seconds.",
+            )
             return
         values = [v for _, v in self._points]
         lo, hi = min(values), max(values)
@@ -236,7 +281,13 @@ class HistoryChartWidget(QFrame):
         for st, en, _title in self._sessions:
             x1 = x_of(st)
             x2 = x_of(en) if en else left + w
-            painter.fillRect(int(max(x1, left)), top, int(max(min(x2, left + w) - max(x1, left), 0)), h, band)
+            painter.fillRect(
+                int(max(x1, left)),
+                top,
+                int(max(min(x2, left + w) - max(x1, left), 0)),
+                h,
+                band,
+            )
         # Grid + y labels
         painter.setPen(QPen(QColor(15, 35, 70), 1, Qt.DashLine))
         for frac in (0.0, 0.25, 0.5, 0.75, 1.0):

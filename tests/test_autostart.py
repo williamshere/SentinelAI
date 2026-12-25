@@ -3,6 +3,7 @@ tests/test_autostart.py - Unit tests for Sentinel AI auto-start manager.
 Validates command formatting, Windows registry interactions via mock winreg,
 toggle semantics, and graceful handling across execution environments.
 """
+
 import sys
 import unittest
 from pathlib import Path, WindowsPath
@@ -13,7 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.autostart import (
+from core.autostart import (  # noqa: E402
     _get_launch_command,
     disable_autostart,
     enable_autostart,
@@ -39,7 +40,6 @@ needs_windows_path = unittest.skipUnless(
 
 
 class TestAutoStart(unittest.TestCase):
-
     def test_launch_command_formatting_with_minimized(self):
         cmd = _get_launch_command(app_path="/test/path/app.py", start_minimized=True)
         self.assertIn("app.py", cmd)
@@ -58,7 +58,9 @@ class TestAutoStart(unittest.TestCase):
         mock_winreg.OpenKey.return_value.__enter__.return_value = mock_key
 
         with patch.dict(sys.modules, {"winreg": mock_winreg}):
-            success, msg = enable_autostart(app_path="C:\\SentinelAI\\app.py", start_minimized=True)
+            success, msg = enable_autostart(
+                app_path="C:\\SentinelAI\\app.py", start_minimized=True
+            )
             self.assertTrue(success)
             self.assertIn("enabled successfully", msg.lower())
             mock_winreg.SetValueEx.assert_called_once()
@@ -108,7 +110,9 @@ class TestAutoStart(unittest.TestCase):
         # 1. State: currently disabled -> toggle should enable
         mock_winreg.QueryValueEx.side_effect = FileNotFoundError()
         with patch.dict(sys.modules, {"winreg": mock_winreg}):
-            success, is_now_on, msg = toggle_autostart(app_path="C:\\SentinelAI\\app.py")
+            success, is_now_on, msg = toggle_autostart(
+                app_path="C:\\SentinelAI\\app.py"
+            )
             self.assertTrue(success)
             self.assertTrue(is_now_on)
 
@@ -122,7 +126,9 @@ class TestAutoStart(unittest.TestCase):
 
     @patch("core.autostart.is_autostart_enabled", return_value=False)
     @patch("core.autostart.enable_autostart", return_value=(False, "Permission denied"))
-    def test_toggle_autostart_preserves_disabled_state_on_failure(self, _mock_enable, _mock_is_on):
+    def test_toggle_autostart_preserves_disabled_state_on_failure(
+        self, _mock_enable, _mock_is_on
+    ):
         success, is_now_on, msg = toggle_autostart(app_path="app.py")
         self.assertFalse(success)
         self.assertFalse(is_now_on)
@@ -130,7 +136,9 @@ class TestAutoStart(unittest.TestCase):
 
     @patch("core.autostart.is_autostart_enabled", return_value=True)
     @patch("core.autostart.disable_autostart", return_value=(False, "Access denied"))
-    def test_toggle_autostart_preserves_enabled_state_on_failure(self, _mock_disable, _mock_is_on):
+    def test_toggle_autostart_preserves_enabled_state_on_failure(
+        self, _mock_disable, _mock_is_on
+    ):
         success, is_now_on, msg = toggle_autostart()
         self.assertFalse(success)
         self.assertTrue(is_now_on)
@@ -138,12 +146,15 @@ class TestAutoStart(unittest.TestCase):
 
     def test_linux_desktop_rejects_control_chars_and_escapes_exec(self):
         import tempfile
+
         with tempfile.TemporaryDirectory() as tmp:
             fake_home = Path(tmp)
-            with patch("core.autostart.os.name", "posix"), \
-                 patch("core.autostart.Path", type(fake_home)), \
-                 patch.object(type(fake_home), "home", return_value=fake_home), \
-                 patch.object(sys, "frozen", False, create=True):
+            with (
+                patch("core.autostart.os.name", "posix"),
+                patch("core.autostart.Path", type(fake_home)),
+                patch.object(type(fake_home), "home", return_value=fake_home),
+                patch.object(sys, "frozen", False, create=True),
+            ):
                 ok_bad, msg_bad = enable_autostart(app_path="/tmp/bad\nExec=evil")
                 self.assertFalse(ok_bad)
                 self.assertIn("control", msg_bad.lower())
@@ -151,10 +162,16 @@ class TestAutoStart(unittest.TestCase):
                 special_app = fake_home / "100% $app" / "app.py"
                 special_app.parent.mkdir(parents=True, exist_ok=True)
                 special_app.write_text("# test", encoding="utf-8")
-                ok_good, _ = enable_autostart(app_path=special_app, start_minimized=True)
+                ok_good, _ = enable_autostart(
+                    app_path=special_app, start_minimized=True
+                )
                 self.assertTrue(ok_good)
-                desktop = (fake_home / ".config" / "autostart" / "SentinelAI.desktop").read_text(encoding="utf-8")
-                exec_line = [ln for ln in desktop.splitlines() if ln.startswith("Exec=")][0]
+                desktop = (
+                    fake_home / ".config" / "autostart" / "SentinelAI.desktop"
+                ).read_text(encoding="utf-8")
+                exec_line = [
+                    ln for ln in desktop.splitlines() if ln.startswith("Exec=")
+                ][0]
                 self.assertIn("100%% \\$app", exec_line)
                 self.assertTrue(exec_line.endswith(" --minimized"))
 

@@ -1,7 +1,9 @@
-"""
-core/utilities.py - System optimization and elevation utilities for Sentinel AI.
-Provides working set RAM trimming, safe disk cleanup, and one-click UAC administrator elevation.
-"""
+(
+    "\ncore/utilities.py - System optimization and elevation utilities for Sentinel "
+    "AI.\nProvides working set RAM trimming, safe disk cleanup, and one-click UAC "
+    "administrator elevation.\n"
+)
+
 import ctypes
 import os
 import stat
@@ -13,22 +15,25 @@ from pathlib import Path
 
 
 def clean_ram() -> tuple[bool, str, float]:
-    """
-    Trims process working sets across user processes using the Windows API (EmptyWorkingSet).
-    Returns: (success: bool, message: str, mb_freed: float)
-    """
+    (
+        "\n    Trims process working sets across user processes using the Windows API "
+        "(EmptyWorkingSet).\n    Returns: (success: bool, message: str, mb_freed: "
+        "float)\n"
+    )
     if os.name != "nt":
         return False, "RAM trimming requires Windows.", 0.0
 
     try:
         import psutil
+
         mem_before = psutil.virtual_memory().used
-        
+
         kernel32 = ctypes.windll.kernel32
         psapi = ctypes.windll.psapi
-        
+
         # Explicit pointer widths prevent handle truncation on 64-bit Windows.
         from ctypes import wintypes
+
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -37,7 +42,7 @@ def clean_ram() -> tuple[bool, str, float]:
         # PROCESS_QUERY_INFORMATION (0x0400) | PROCESS_SET_QUOTA (0x0100)
         flags = 0x0400 | 0x0100
         trimmed_count = 0
-        
+
         for proc in psutil.process_iter(attrs=["pid"]):
             pid = proc.info.get("pid")
             if pid and pid > 4:
@@ -48,11 +53,18 @@ def clean_ram() -> tuple[bool, str, float]:
                             trimmed_count += 1
                     finally:
                         kernel32.CloseHandle(handle)
-                        
+
         mem_after = psutil.virtual_memory().used
         bytes_freed = max(0, mem_before - mem_after)
         mb_freed = round(bytes_freed / (1024 * 1024), 1)
-        return True, f"Trimmed {trimmed_count} process working sets (~{mb_freed} MB). This does not guarantee faster performance.", mb_freed
+        return (
+            True,
+            (
+                f"Trimmed {trimmed_count} process working sets (~{mb_freed} "
+                f"MB). This does not guarantee faster performance."
+            ),
+            mb_freed,
+        )
     except Exception as e:
         return False, f"Memory optimization encountered an issue: {e}", 0.0
 
@@ -65,7 +77,7 @@ def clean_disk_temp() -> tuple[bool, str, float]:
     temp_dir = Path(tempfile.gettempdir())
     bytes_freed = 0
     files_deleted = 0
-    
+
     if not temp_dir.exists():
         return False, "Temp directory not found", 0.0
 
@@ -88,7 +100,11 @@ def clean_disk_temp() -> tuple[bool, str, float]:
             continue
 
     mb_freed = round(bytes_freed / (1024 * 1024), 2)
-    return True, f"Cleaned {files_deleted} temporary cache items, freeing ~{mb_freed} MB.", mb_freed
+    return (
+        True,
+        f"Cleaned {files_deleted} temporary cache items, freeing ~{mb_freed} MB.",
+        mb_freed,
+    )
 
 
 def relaunch_as_admin(app_path: str | Path | None = None) -> bool:
@@ -123,3 +139,5 @@ def relaunch_as_admin(app_path: str | Path | None = None) -> bool:
         return bool(code and int(code) > 32)
     except Exception:
         return False
+
+

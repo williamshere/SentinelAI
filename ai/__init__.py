@@ -1,10 +1,13 @@
-"""
-ai package - Local AI diagnostic analytics, health scoring, recommendations, predictive hardware wear, and conversational chat.
-"""
+(
+    "\nai package - Local AI diagnostic analytics, health scoring, recommendations, "
+    "predictive hardware wear, and conversational chat.\n"
+)
+
 from .analyzer import DiagnosticsWorker, HardwareAnalyzer
 from .health import calculate_health_score
 from .predictive import PredictiveEngine, PredictiveAssessment
 from .chat_engine import ChatEngine, ChatWorker
+
 try:
     from .prompts import SYSTEM_DIAGNOSTIC_PROMPT, build_telemetry_prompt
 except (ImportError, ValueError):
@@ -20,4 +23,7 @@ __all__ = [
     "PredictiveAssessment",
     "ChatEngine",
     "ChatWorker",
+    "SYSTEM_DIAGNOSTIC_PROMPT",
+    "build_telemetry_prompt",
 ]
+

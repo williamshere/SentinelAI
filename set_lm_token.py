@@ -1,4 +1,5 @@
 """Persist and validate the LM Studio API token used by SentinelAI."""
+
 from __future__ import annotations
 
 import argparse
@@ -8,13 +9,27 @@ import json
 import os
 import sys
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
+
+
+_ALLOWED_URL_SCHEMES = ("http", "https")
+
+
+def _require_http_url(url: str) -> str:
+    """Fail closed unless *url* uses an explicitly allowed scheme."""
+    parsed = urlparse(url)
+    if parsed.scheme not in _ALLOWED_URL_SCHEMES or not parsed.hostname:
+        raise ValueError(f"Refusing to open URL with disallowed scheme: {url!r}")
+    return url
 
 
 def persist_user_environment(name: str, value: str) -> None:
     """Persist a user environment variable without relying on a shell."""
     if os.name != "nt":
-        raise OSError("Persistent user environment variables are only supported on Windows.")
+        raise OSError(
+            "Persistent user environment variables are only supported on Windows."
+        )
     import winreg
 
     with winreg.OpenKey(
@@ -38,21 +53,26 @@ def persist_user_environment(name: str, value: str) -> None:
 
 
 def verify_lm_studio(token: str, base_url: str) -> tuple[int, str]:
+    models_url = _require_http_url(f"{base_url.rstrip('/')}/models")
     request = Request(
-        f"{base_url.rstrip('/')}/models",
+        models_url,
         headers={
             "Authorization": f"Bearer {token}",
             "Accept": "application/json",
         },
     )
-    with urlopen(request, timeout=5.0) as response:
+    with urlopen(request, timeout=5.0) as response:  # nosec B310
         payload = response.read().decode("utf-8", errors="replace")
         return response.status, payload
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Configure the SentinelAI LM Studio token.")
-    parser.add_argument("token", nargs="?", help="LM Studio token (omitted to prompt securely)")
+    parser = argparse.ArgumentParser(
+        description="Configure the SentinelAI LM Studio token."
+    )
+    parser.add_argument(
+        "token", nargs="?", help="LM Studio token (omitted to prompt securely)"
+    )
     parser.add_argument("--base-url", default="http://127.0.0.1:1234/v1")
     args = parser.parse_args()
 
@@ -68,13 +88,20 @@ def main() -> int:
         print(f"FAIL: could not persist LM_STUDIO_API_KEY: {exc}", file=sys.stderr)
         return 1
 
-    print("Set LM_STUDIO_API_KEY for the current user (available after opening a new terminal).")
+    print(
+        (
+            "Set LM_STUDIO_API_KEY for the current user "
+            "(available after opening a new terminal)."
+        )
+    )
     print(f"Testing LM Studio at {args.base_url.rstrip('/')}/models...")
     try:
         status, payload = verify_lm_studio(token, args.base_url)
         print(f"SUCCESS: LM Studio accepted token ({status})")
         try:
-            print("\n".join(json.dumps(json.loads(payload), indent=2).splitlines()[:20]))
+            print(
+                "\n".join(json.dumps(json.loads(payload), indent=2).splitlines()[:20])
+            )
         except json.JSONDecodeError:
             print("\n".join(payload.splitlines()[:20]))
         return 0

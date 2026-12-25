@@ -3,6 +3,7 @@ tests/test_ai.py - Unit tests for Sentinel AI intelligence and diagnostic subsys
 Validates PC health scoring formulas, deterministic rule-based recommendations,
 diagnostic prompt generation, and local LLM / heuristic fallback resilience.
 """
+
 import json
 import sys
 import unittest
@@ -15,15 +16,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ai.analyzer import DiagnosticsWorker, HardwareAnalyzer
-from ai.health import calculate_health_score
-from ai.llm import FallbackQThread, FallbackSignal, inference_error, lm_studio_model
-from ai.prompts import build_telemetry_prompt
-from ai.recommendations import get_deterministic_recommendations
+from ai.analyzer import DiagnosticsWorker, HardwareAnalyzer  # noqa: E402
+from ai.health import calculate_health_score  # noqa: E402
+from ai.llm import FallbackQThread, FallbackSignal, inference_error, lm_studio_model  # noqa: E402
+from ai.prompts import build_telemetry_prompt  # noqa: E402
+from ai.recommendations import get_deterministic_recommendations  # noqa: E402
 
 
 class TestHealthScore(unittest.TestCase):
-
     def test_health_score_optimal_baseline(self):
         metrics = {
             "cpu": {"usage": 8.0, "temperature": 42.0},
@@ -33,8 +33,8 @@ class TestHealthScore(unittest.TestCase):
                 "available": True,
                 "usage": 10.0,
                 "temperature": 45.0,
-                "vram_used": 1 * (1024 ** 3),
-                "vram_total": 12 * (1024 ** 3),
+                "vram_used": 1 * (1024**3),
+                "vram_total": 12 * (1024**3),
             },
         }
         res = calculate_health_score(metrics)
@@ -52,8 +52,8 @@ class TestHealthScore(unittest.TestCase):
                 "available": True,
                 "usage": 95.0,
                 "temperature": 88.0,
-                "vram_used": 10 * (1024 ** 3),
-                "vram_total": 12 * (1024 ** 3),
+                "vram_used": 10 * (1024**3),
+                "vram_total": 12 * (1024**3),
             },
         }
         res = calculate_health_score(metrics)
@@ -71,8 +71,8 @@ class TestHealthScore(unittest.TestCase):
                 "available": True,
                 "usage": 20.0,
                 "temperature": 50.0,
-                "vram_used": 4 * (1024 ** 3),
-                "vram_total": 12 * (1024 ** 3),
+                "vram_used": 4 * (1024**3),
+                "vram_total": 12 * (1024**3),
             },
         }
         res = calculate_health_score(metrics)
@@ -84,18 +84,38 @@ class TestHealthScore(unittest.TestCase):
         self.assertEqual(res["total_score"], int(round(expected_raw)))
 
     def test_ram_and_disk_curves_are_continuous_at_thresholds(self):
-        base = {"cpu": {"usage": 0.0, "temperature": 45.0}, "gpu": {"available": False}, "disk": {"percent": 0.0}}
-        ram_60 = calculate_health_score({**base, "ram": {"percent": 60.0}})["memory_storage_score"]
-        ram_60_1 = calculate_health_score({**base, "ram": {"percent": 60.1}})["memory_storage_score"]
+        base = {
+            "cpu": {"usage": 0.0, "temperature": 45.0},
+            "gpu": {"available": False},
+            "disk": {"percent": 0.0},
+        }
+        ram_60 = calculate_health_score({**base, "ram": {"percent": 60.0}})[
+            "memory_storage_score"
+        ]
+        ram_60_1 = calculate_health_score({**base, "ram": {"percent": 60.1}})[
+            "memory_storage_score"
+        ]
         self.assertLess(abs(ram_60 - ram_60_1), 0.2)
-        ram_100 = calculate_health_score({**base, "ram": {"percent": 100.0}})["memory_storage_score"]
+        ram_100 = calculate_health_score({**base, "ram": {"percent": 100.0}})[
+            "memory_storage_score"
+        ]
         self.assertAlmostEqual(ram_100, 40.0, places=1)  # 0.6 * 0 + 0.4 * 100
 
-        base_disk = {"cpu": {"usage": 0.0, "temperature": 45.0}, "gpu": {"available": False}, "ram": {"percent": 0.0}}
-        disk_75 = calculate_health_score({**base_disk, "disk": {"percent": 75.0}})["memory_storage_score"]
-        disk_75_1 = calculate_health_score({**base_disk, "disk": {"percent": 75.1}})["memory_storage_score"]
+        base_disk = {
+            "cpu": {"usage": 0.0, "temperature": 45.0},
+            "gpu": {"available": False},
+            "ram": {"percent": 0.0},
+        }
+        disk_75 = calculate_health_score({**base_disk, "disk": {"percent": 75.0}})[
+            "memory_storage_score"
+        ]
+        disk_75_1 = calculate_health_score({**base_disk, "disk": {"percent": 75.1}})[
+            "memory_storage_score"
+        ]
         self.assertLess(abs(disk_75 - disk_75_1), 0.2)
-        disk_100 = calculate_health_score({**base_disk, "disk": {"percent": 100.0}})["memory_storage_score"]
+        disk_100 = calculate_health_score({**base_disk, "disk": {"percent": 100.0}})[
+            "memory_storage_score"
+        ]
         self.assertAlmostEqual(disk_100, 60.0, places=1)  # 0.6 * 100 + 0.4 * 0
 
     def test_missing_thermal_sensors_do_not_award_100_or_inflate_score(self):
@@ -123,7 +143,12 @@ class TestHealthScore(unittest.TestCase):
             "cpu": {"usage": None, "temperature": float("nan")},
             "ram": {"percent": float("inf")},
             "disk": {"percent": None},
-            "gpu": {"available": True, "temperature": None, "vram_used": None, "vram_total": float("nan")},
+            "gpu": {
+                "available": True,
+                "temperature": None,
+                "vram_used": None,
+                "vram_total": float("nan"),
+            },
         }
         res = calculate_health_score(metrics)
         self.assertEqual(res["total_score"], 0)
@@ -131,13 +156,18 @@ class TestHealthScore(unittest.TestCase):
 
 
 class TestRecommendations(unittest.TestCase):
-
     def test_nominal_recommendations(self):
         metrics = {
             "cpu": {"usage": 15.0, "temperature": 48.0},
             "ram": {"percent": 35.0},
             "disk": {"percent": 40.0},
-            "gpu": {"available": True, "usage": 25.0, "temperature": 52.0, "vram_used": 2, "vram_total": 12},
+            "gpu": {
+                "available": True,
+                "usage": 25.0,
+                "temperature": 52.0,
+                "vram_used": 2,
+                "vram_total": 12,
+            },
         }
         recs = get_deterministic_recommendations(metrics)
         self.assertEqual(len(recs), 1)
@@ -169,7 +199,13 @@ class TestRecommendations(unittest.TestCase):
             "cpu": {"usage": 10.0, "temperature": 45.0},
             "ram": {"percent": 30.0},
             "disk": {"percent": 30.0},
-            "gpu": {"available": True, "usage": 98.0, "temperature": 60.0, "vram_used": 1024, "vram_total": 0},
+            "gpu": {
+                "available": True,
+                "usage": 98.0,
+                "temperature": 60.0,
+                "vram_used": 1024,
+                "vram_total": 0,
+            },
         }
         recs = get_deterministic_recommendations(metrics)
         self.assertFalse(any("GPU memory is near capacity" in r for r in recs))
@@ -184,8 +220,8 @@ class TestRecommendations(unittest.TestCase):
                 "available": True,
                 "usage": 98.0,
                 "temperature": 84.0,
-                "vram_used": 11.5 * (1024 ** 3),
-                "vram_total": 12.0 * (1024 ** 3),
+                "vram_used": 11.5 * (1024**3),
+                "vram_total": 12.0 * (1024**3),
             },
         }
         recs = get_deterministic_recommendations(metrics)
@@ -197,7 +233,13 @@ class TestRecommendations(unittest.TestCase):
             "cpu": {"usage": None, "temperature": float("nan")},
             "ram": {"percent": None},
             "disk": {"percent": float("inf")},
-            "gpu": {"available": True, "temperature": None, "usage": None, "vram_used": None, "vram_total": None},
+            "gpu": {
+                "available": True,
+                "temperature": None,
+                "usage": None,
+                "vram_used": None,
+                "vram_total": None,
+            },
         }
         recs = get_deterministic_recommendations(metrics)
         self.assertEqual(len(recs), 1)
@@ -205,7 +247,6 @@ class TestRecommendations(unittest.TestCase):
 
 
 class TestPromptBuilder(unittest.TestCase):
-
     def test_build_telemetry_prompt_structure(self):
         metrics = {
             "cpu": {
@@ -216,7 +257,7 @@ class TestPromptBuilder(unittest.TestCase):
                 "temp_source": "wmi_thermal_zone",
                 "power_source": "rapl",
             },
-            "ram": {"percent": 42.0, "used": 14 * (1024 ** 3), "total": 32 * (1024 ** 3)},
+            "ram": {"percent": 42.0, "used": 14 * (1024**3), "total": 32 * (1024**3)},
             "disk": {"percent": 36.0, "mount": "C:\\"},
             "storage_health": {"available": True, "model": "Samsung 990 Pro"},
             "gpu": {
@@ -225,12 +266,18 @@ class TestPromptBuilder(unittest.TestCase):
                 "usage": 35.0,
                 "temperature": 56.0,
                 "clock_mhz": 2475,
-                "vram_used": 4.5 * (1024 ** 3),
-                "vram_total": 12.0 * (1024 ** 3),
+                "vram_used": 4.5 * (1024**3),
+                "vram_total": 12.0 * (1024**3),
                 "power_watts": 130.0,
             },
         }
-        health = {"total_score": 94, "status": "Optimal", "thermal_score": 98.0, "memory_storage_score": 90.0, "headroom_score": 92.0}
+        health = {
+            "total_score": 94,
+            "status": "Optimal",
+            "thermal_score": 98.0,
+            "memory_storage_score": 90.0,
+            "headroom_score": 92.0,
+        }
         prompt = build_telemetry_prompt(
             metrics=metrics,
             health_score=health,
@@ -247,14 +294,20 @@ class TestPromptBuilder(unittest.TestCase):
         self.assertIn("[INFO] 12:00: Test alert", prompt)
 
     def test_build_telemetry_prompt_with_trigger(self):
-        metrics = {"cpu": {"usage": 96.0}, "ram": {"percent": 50.0}, "disk": {"percent": 50.0}, "gpu": {"available": False}}
-        prompt = build_telemetry_prompt(metrics=metrics, trigger_reason="CPU Critical: 96.0%")
+        metrics = {
+            "cpu": {"usage": 96.0},
+            "ram": {"percent": 50.0},
+            "disk": {"percent": 50.0},
+            "gpu": {"available": False},
+        }
+        prompt = build_telemetry_prompt(
+            metrics=metrics, trigger_reason="CPU Critical: 96.0%"
+        )
         self.assertIn("TRIGGERING CRITICAL ANOMALY EVENT", prompt)
         self.assertIn("CRITICAL BREACH: CPU Critical: 96.0%", prompt)
 
 
 class TestLLMHelpers(unittest.TestCase):
-
     def test_inference_error_detects_urlerror_wrapping_timeout(self):
         err = urllib.error.URLError(TimeoutError("timed out"))
         msg = inference_error("Ollama", err)
@@ -268,17 +321,24 @@ class TestLLMHelpers(unittest.TestCase):
 
 
 class TestHardwareAnalyzer(unittest.TestCase):
-
     @patch("ai.analyzer.is_port_open", return_value=True)
     @patch("urllib.request.urlopen")
-    def test_lm_studio_uses_discovered_model_and_configured_timeout(self, mock_urlopen, mock_probe):
+    def test_lm_studio_uses_discovered_model_and_configured_timeout(
+        self, mock_urlopen, mock_probe
+    ):
         discovery = MagicMock()
-        discovery.read.return_value = json.dumps({"data": [{"id": "loaded-model"}]}).encode()
+        discovery.read.return_value = json.dumps(
+            {"data": [{"id": "loaded-model"}]}
+        ).encode()
         completion = MagicMock()
         completion.status = 200
-        completion.read.return_value = json.dumps({"choices": [{"message": {"content": "Assessment: OK"}}]}).encode()
+        completion.read.return_value = json.dumps(
+            {"choices": [{"message": {"content": "Assessment: OK"}}]}
+        ).encode()
         mock_urlopen.return_value.__enter__.side_effect = [discovery, completion]
-        analyzer = HardwareAnalyzer(backend="lm_studio", model="different-model", timeout_seconds=20)
+        analyzer = HardwareAnalyzer(
+            backend="lm_studio", model="different-model", timeout_seconds=20
+        )
         result = analyzer.analyze(metrics={})
         request = mock_urlopen.call_args.args[0]
         self.assertEqual(json.loads(request.data)["model"], "loaded-model")
@@ -291,13 +351,21 @@ class TestHardwareAnalyzer(unittest.TestCase):
         mock_response = MagicMock()
         mock_response.status = 200
         mock_payload = {
-            "response": "OVERALL ASSESSMENT: System healthy.\nROOT-CAUSE HYPOTHESIS: Baseline.\nRECOMMENDED ACTIONS:\n- Maintain air filters"
+            "response": (
+                "OVERALL ASSESSMENT: System healthy.\nROOT-CAUSE HYPOTHESIS: "
+                "Baseline.\nRECOMMENDED ACTIONS:\n- Maintain air filters"
+            )
         }
         mock_response.read.return_value = json.dumps(mock_payload).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_response
 
         analyzer = HardwareAnalyzer(backend="ollama")
-        metrics = {"cpu": {"usage": 15.0}, "ram": {"percent": 30.0}, "disk": {"percent": 20.0}, "gpu": {"available": False}}
+        metrics = {
+            "cpu": {"usage": 15.0},
+            "ram": {"percent": 30.0},
+            "disk": {"percent": 20.0},
+            "gpu": {"available": False},
+        }
         res = analyzer.analyze(metrics=metrics)
 
         self.assertTrue(res["success"])
@@ -307,12 +375,19 @@ class TestHardwareAnalyzer(unittest.TestCase):
 
     @patch("ai.analyzer.is_port_open", return_value=True)
     @patch("urllib.request.urlopen")
-    def test_summary_line_uses_next_line_when_header_ends_with_colon(self, mock_urlopen, mock_probe):
+    def test_summary_line_uses_next_line_when_header_ends_with_colon(
+        self, mock_urlopen, mock_probe
+    ):
         mock_response = MagicMock()
         mock_response.status = 200
-        mock_response.read.return_value = json.dumps({
-            "response": "1. OVERALL ASSESSMENT:\nSystem OK\n2. ROOT-CAUSE HYPOTHESIS:\nNominal."
-        }).encode("utf-8")
+        mock_response.read.return_value = json.dumps(
+            {
+                "response": (
+                    "1. OVERALL ASSESSMENT:\nSystem OK\n2. "
+                    "ROOT-CAUSE HYPOTHESIS:\nNominal."
+                )
+            }
+        ).encode("utf-8")
         mock_urlopen.return_value.__enter__.return_value = mock_response
 
         analyzer = HardwareAnalyzer(backend="ollama")
@@ -333,7 +408,9 @@ class TestHardwareAnalyzer(unittest.TestCase):
             "gpu": {"available": False},
         }
         health = {"total_score": 68, "status": "Warning"}
-        res = analyzer.analyze(metrics=metrics, health_score=health, trigger_reason="CPU High: 85.0%")
+        res = analyzer.analyze(
+            metrics=metrics, health_score=health, trigger_reason="CPU High: 85.0%"
+        )
 
         # Must not raise an exception, must return resilient heuristic evaluation
         self.assertTrue(res["success"])
@@ -350,7 +427,12 @@ class TestHardwareAnalyzer(unittest.TestCase):
             lm_studio_url="file:///etc/passwd",
             ollama_url="ftp://example.invalid:11434",
         )
-        res = analyzer.analyze(metrics={"cpu": {"usage": None}, "gpu": {"usage": None, "temperature": None}})
+        res = analyzer.analyze(
+            metrics={
+                "cpu": {"usage": None},
+                "gpu": {"usage": None, "temperature": None},
+            }
+        )
         mock_urlopen.assert_not_called()
         self.assertEqual(res["source"], "Sentinel Heuristic Engine (Local Fallback)")
         self.assertIn("invalid", res["assessment"].lower())

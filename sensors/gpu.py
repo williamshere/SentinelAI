@@ -1,7 +1,9 @@
-"""
-sensors/gpu.py - NVIDIA GPU monitoring module via pynvml with fallback.
-Hardened against handle leaks, mid-session NVML resets, and crashes during extended runtimes.
-"""
+(
+    "\nsensors/gpu.py - NVIDIA GPU monitoring module via pynvml with "
+    "fallback.\nHardened against handle leaks, mid-session NVML resets, and crashes "
+    "during extended runtimes.\n"
+)
+
 import atexit
 import math
 import threading
@@ -48,6 +50,7 @@ def _reset_nvml_locked() -> None:
     if _nvml_initialized:
         try:
             import pynvml
+
             pynvml.nvmlShutdown()
         except Exception:
             pass
@@ -79,6 +82,7 @@ def _ensure_nvml() -> bool:
 
         try:
             import pynvml
+
             pynvml.nvmlInit()
             _nvml_initialized = True
             count = pynvml.nvmlDeviceGetCount()
@@ -105,13 +109,16 @@ def get_gpu_info() -> dict:
         if _ensure_nvml() and _nvml_handle is not None:
             try:
                 import pynvml
+
                 name = pynvml.nvmlDeviceGetName(_nvml_handle)
                 if isinstance(name, bytes):
                     name = name.decode("utf-8", errors="replace")
 
                 utilization = pynvml.nvmlDeviceGetUtilizationRates(_nvml_handle)
                 memory_info = pynvml.nvmlDeviceGetMemoryInfo(_nvml_handle)
-                temperature = pynvml.nvmlDeviceGetTemperature(_nvml_handle, pynvml.NVML_TEMPERATURE_GPU)
+                temperature = pynvml.nvmlDeviceGetTemperature(
+                    _nvml_handle, pynvml.NVML_TEMPERATURE_GPU
+                )
 
                 try:
                     power_mw = pynvml.nvmlDeviceGetPowerUsage(_nvml_handle)
@@ -121,7 +128,9 @@ def get_gpu_info() -> dict:
 
                 try:
                     graphics_clock = _safe_int(
-                        pynvml.nvmlDeviceGetClockInfo(_nvml_handle, pynvml.NVML_CLOCK_GRAPHICS)
+                        pynvml.nvmlDeviceGetClockInfo(
+                            _nvml_handle, pynvml.NVML_CLOCK_GRAPHICS
+                        )
                     )
                 except Exception:
                     graphics_clock = 0
@@ -140,7 +149,8 @@ def get_gpu_info() -> dict:
                     "is_cached": False,
                 }
             except Exception:
-                # Reset NVML state on mid-session errors/GPU resets so future calls can recover
+                # Reset NVML state on mid-session errors/GPU resets so future calls can
+                # recover
                 _reset_nvml_locked()
 
         # Throttle missing-driver probes; unavailable hardware should cost little.
@@ -154,6 +164,7 @@ def get_gpu_info() -> dict:
         # 2. Fallback to gpustat
         try:
             import gpustat
+
             gpus = gpustat.GPUStatCollection.new_query().jsonify().get("gpus", [])
             gpu = gpus[0]
             vram_used_bytes = _safe_int(gpu.get("memory.used")) * 1024 * 1024
@@ -193,3 +204,4 @@ def get_gpu_info() -> dict:
             "is_cached": False,
         }
         return dict(_fallback_cache)
+

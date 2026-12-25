@@ -3,6 +3,7 @@ tests/test_game_mode.py - Unit tests for Sentinel AI Game Mode & Session Detecti
 Validates process scanning, telemetry aggregation, thermal headroom calculations,
 database session persistence, and AlertManager Do-Not-Disturb suppression.
 """
+
 import sys
 import unittest
 from pathlib import Path
@@ -13,12 +14,11 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.game_mode import GameModeManager, GamingSessionSummary, KNOWN_GAME_PROCESSES
-from ui.alert_manager import AlertManager, AlertState
+from core.game_mode import GameModeManager, KNOWN_GAME_PROCESSES  # noqa: E402
+from ui.alert_manager import AlertManager  # noqa: E402
 
 
 class TestGameMode(unittest.TestCase):
-
     def setUp(self):
         self.mock_db = MagicMock()
         self.mock_db.start_gaming_session.return_value = 42
@@ -83,17 +83,22 @@ class TestGameMode(unittest.TestCase):
         self.assertEqual(self.manager.session_id, 42)
         self.assertTrue(self.alert_mgr.is_game_mode())
         self.mock_db.start_gaming_session.assert_called_once_with(
-            game_title="Overwatch 2",
-            process_name="overwatch.exe"
+            game_title="Overwatch 2", process_name="overwatch.exe"
         )
 
         samples = [
-            {"cpu": {"temperature": 68.0, "power_watts": 65.0, "usage": 45.0},
-             "gpu": {"temperature": 65.0, "power_watts": 180.0, "usage": 92.0}},
-            {"cpu": {"temperature": 72.0, "power_watts": 75.0, "usage": 55.0},
-             "gpu": {"temperature": 70.0, "power_watts": 210.0, "usage": 98.0}},
-            {"cpu": {"temperature": 75.0, "power_watts": 85.0, "usage": 60.0},
-             "gpu": {"temperature": 74.0, "power_watts": 225.0, "usage": 99.0}},
+            {
+                "cpu": {"temperature": 68.0, "power_watts": 65.0, "usage": 45.0},
+                "gpu": {"temperature": 65.0, "power_watts": 180.0, "usage": 92.0},
+            },
+            {
+                "cpu": {"temperature": 72.0, "power_watts": 75.0, "usage": 55.0},
+                "gpu": {"temperature": 70.0, "power_watts": 210.0, "usage": 98.0},
+            },
+            {
+                "cpu": {"temperature": 75.0, "power_watts": 85.0, "usage": 60.0},
+                "gpu": {"temperature": 74.0, "power_watts": 225.0, "usage": 99.0},
+            },
         ]
         for s in samples:
             self.manager.sample_telemetry(s)
@@ -131,6 +136,7 @@ class TestGameMode(unittest.TestCase):
 
     def test_alert_manager_dnd_behavior(self):
         notification_calls = []
+
         def notif_callback(k, m, s):
             notification_calls.append((k, m, s))
 
@@ -151,6 +157,7 @@ class TestGameMode(unittest.TestCase):
 
     def test_pid_reuse_detected_and_ends_session_during_scan_cooldown(self):
         import time as _time
+
         self.manager._start_session("Overwatch 2", "overwatch.exe")
         self.manager.active_pid = 9999
         self.manager._last_full_scan_time = _time.time()
@@ -168,8 +175,10 @@ class TestGameMode(unittest.TestCase):
         mock_psutil.Process.return_value = reused_proc
         mock_psutil.process_iter.return_value = []
 
-        with patch.dict(sys.modules, {"psutil": mock_psutil}), \
-             patch("os.name", "posix"):
+        with (
+            patch.dict(sys.modules, {"psutil": mock_psutil}),
+            patch("os.name", "posix"),
+        ):
             active = self.manager.poll_detection()
 
         self.assertFalse(active)
@@ -179,6 +188,7 @@ class TestGameMode(unittest.TestCase):
 
     def test_tracked_pid_exit_during_cooldown_does_not_return_stale_true(self):
         import time as _time
+
         self.manager._start_session("Overwatch 2", "overwatch.exe")
         self.manager.active_pid = 8888
         self.manager._last_full_scan_time = _time.time()
@@ -191,8 +201,10 @@ class TestGameMode(unittest.TestCase):
         mock_psutil.pid_exists.return_value = False
         mock_psutil.process_iter.return_value = []
 
-        with patch.dict(sys.modules, {"psutil": mock_psutil}), \
-             patch("os.name", "posix"):
+        with (
+            patch.dict(sys.modules, {"psutil": mock_psutil}),
+            patch("os.name", "posix"),
+        ):
             found, title, proc = self.manager.check_running_games()
 
         self.assertFalse(found)
@@ -202,12 +214,15 @@ class TestGameMode(unittest.TestCase):
 
     def test_sample_telemetry_handles_none_cpu_gpu_and_session_id_reset(self):
         import datetime as _dt
+
         self.manager._start_session("Overwatch 2", "overwatch.exe")
         self.assertEqual(self.manager.session_id, 42)
         self.manager.sample_telemetry({"cpu": None, "gpu": None})
         self.assertEqual(len(self.manager.samples), 1)
         # Future session start with DB failure must reset stale session_id
-        self.manager.session_start_time = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=30)
+        self.manager.session_start_time = _dt.datetime.now(
+            _dt.timezone.utc
+        ) + _dt.timedelta(seconds=30)
         summary = self.manager._end_session()
         self.assertEqual(summary.duration_seconds, 0)
         self.assertIsNone(self.manager.active_pid)

@@ -4,6 +4,7 @@ Executes PyInstaller packaging, validates environment dependencies, generates
 native application icons, avoids Google Drive sync file locks, and prepares the
 standalone Windows distribution.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -35,7 +36,15 @@ def ensure_icon(assets_dir: Path) -> Path | None:
     try:
         from PIL import Image, ImageDraw
 
-        sizes = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+        sizes = [
+            (16, 16),
+            (24, 24),
+            (32, 32),
+            (48, 48),
+            (64, 64),
+            (128, 128),
+            (256, 256),
+        ]
         images = []
         for w, h in sizes:
             img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
@@ -72,13 +81,18 @@ def ensure_icon(assets_dir: Path) -> Path | None:
             # Center core
             rad = w * 0.12
             cx, cy = w * 0.5, h * 0.5
-            draw.ellipse([cx - rad, cy - rad, cx + rad, cy + rad], fill=(56, 189, 248, 255))
+            draw.ellipse(
+                [cx - rad, cy - rad, cx + rad, cy + rad], fill=(56, 189, 248, 255)
+            )
             images.append(img)
 
         images[-1].save(ico_path, format="ICO", sizes=sizes)
         print(f" [OK] Generated multi-resolution icon at: {ico_path}")
     except Exception as e:
-        print(f" [!] Pillow icon generation skipped ({e}). Executable will use default icon.")
+        print(
+            f" [!] Pillow icon generation skipped "
+            f"({e}). Executable will use default icon."
+        )
 
     return ico_path if ico_path.exists() else None
 
@@ -88,23 +102,33 @@ def ensure_pyinstaller():
     missing = []
     try:
         import PyInstaller
+
         print(f" [OK] PyInstaller version: {PyInstaller.__version__}")
     except ImportError:
         missing.append("pyinstaller>=6.4.0")
 
     try:
         import PIL  # noqa: F401
+
         print(" [OK] Pillow is available")
     except ImportError:
         missing.append("Pillow>=10.0")
 
     if missing:
-        print(f" [!] Installing missing build dependencies ({', '.join(missing)}) via pip...")
+        print(
+            (
+                f" [!] Installing missing build dependencies "
+                f"({', '.join(missing)}) via pip..."
+            )
+        )
         subprocess.check_call([sys.executable, "-m", "pip", "install", *missing])
 
 
 def check_dependencies():
-    """Verifies that Python version, PyInstaller, Pillow, and runtime packages are compatible."""
+    (
+        "Verifies that Python version, PyInstaller, Pillow, and runtime packages are "
+        "compatible."
+    )
     print_step("Checking Build Dependencies")
     print(f"Python Executable: {sys.executable}")
     print(f"Python Version: {sys.version.split()[0]}")
@@ -113,34 +137,48 @@ def check_dependencies():
     if v < (3, 11) or v >= (3, 14):
         print(
             f" [ERROR] Unsupported Python {sys.version.split()[0]} detected! "
-            "Sentinel AI requires Python 3.11 - 3.13 (PySide6 bindings crash on Python 3.14+ on Windows)."
+            "Sentinel AI requires Python 3.11 - 3.13 (PySide6 "
+            "bindings crash on Python 3.14+ on Windows)."
         )
-        print("         Please use Python 3.11 - 3.13 (.venv313) to package Sentinel AI.")
+        print(
+            "         Please use Python 3.11 - 3.13 (.venv313) to package Sentinel AI."
+        )
         sys.exit(1)
 
     ensure_pyinstaller()
 
     try:
         import PySide6
+
         print(f" [OK] PySide6 version: {PySide6.__version__}")
     except ImportError:
         print(" [WARNING] PySide6 not installed in current environment!")
 
 
 def resolve_work_dir(custom_workpath: str | None = None) -> Path | None:
-    """Resolves the PyInstaller work directory, avoiding cloud-sync locks when needed."""
+    "Resolves the PyInstaller work directory, avoiding cloud-sync locks when needed."
     if custom_workpath:
         return Path(custom_workpath).resolve()
 
     root_str = str(PROJECT_ROOT).lower()
-    is_cloud_synced = any(cloud in root_str for cloud in ("google drive", "my drive", "onedrive", "dropbox"))
+    is_cloud_synced = any(
+        cloud in root_str
+        for cloud in ("google drive", "my drive", "onedrive", "dropbox")
+    )
     if not is_cloud_synced:
         return None
 
     print(" [!] Detected cloud-synchronized working directory (Google Drive/OneDrive).")
-    print("     Redirecting PyInstaller temporary workpath to local temp directory to prevent [WinError 32] file locks.")
+    print(
+        (
+            "     Redirecting PyInstaller temporary workpath to "
+            "local temp directory to prevent [WinError 32] file locks."
+        )
+    )
     local_app_data = os.environ.get("LOCALAPPDATA")
-    temp_root = Path(local_app_data) / "Temp" if local_app_data else Path(tempfile.gettempdir())
+    temp_root = (
+        Path(local_app_data) / "Temp" if local_app_data else Path(tempfile.gettempdir())
+    )
     return temp_root / "SentinelAI_build_work"
 
 
@@ -156,7 +194,10 @@ def run_build(
     if ico_path and ico_path.exists():
         print(f" [*] Using application icon: {ico_path}")
     else:
-        print(" [!] No .ico file found in assets/; PyInstaller will use the default Windows icon.")
+        print(
+            " [!] No .ico file found in assets/; "
+            "PyInstaller will use the default Windows icon."
+        )
 
     spec_file = PROJECT_ROOT / "sentinel.spec"
     if not spec_file.exists():
@@ -180,8 +221,14 @@ def run_build(
         cmd.append(f"--workpath={work_dir}")
         print(f" [*] Build Cache Workpath: {work_dir}")
 
-    mode_label = "Single Portable Executable (--onefile)" if onefile else "Standard Directory Distribution (--onedir)"
-    console_label = "enabled (--debug-console)" if debug_console else "disabled (windowed)"
+    mode_label = (
+        "Single Portable Executable (--onefile)"
+        if onefile
+        else "Standard Directory Distribution (--onedir)"
+    )
+    console_label = (
+        "enabled (--debug-console)" if debug_console else "disabled (windowed)"
+    )
     print(f" [*] Target Mode: {mode_label}")
     print(f" [*] Diagnostic Console: {console_label}")
     cmd.append(str(spec_file))
@@ -218,11 +265,28 @@ def run_build(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Sentinel AI PyInstaller Packaging Pipeline")
-    parser.add_argument("--onefile", action="store_true", help="Compile as a single standalone executable")
-    parser.add_argument("--debug-console", action="store_true", help="Attach a diagnostic console window to the executable")
-    parser.add_argument("--no-clean", action="store_true", help="Skip cleaning temporary build caches")
-    parser.add_argument("--workpath", type=str, default=None, help="Custom path for temporary build files to avoid cloud sync locks")
+    parser = argparse.ArgumentParser(
+        description="Sentinel AI PyInstaller Packaging Pipeline"
+    )
+    parser.add_argument(
+        "--onefile",
+        action="store_true",
+        help="Compile as a single standalone executable",
+    )
+    parser.add_argument(
+        "--debug-console",
+        action="store_true",
+        help="Attach a diagnostic console window to the executable",
+    )
+    parser.add_argument(
+        "--no-clean", action="store_true", help="Skip cleaning temporary build caches"
+    )
+    parser.add_argument(
+        "--workpath",
+        type=str,
+        default=None,
+        help="Custom path for temporary build files to avoid cloud sync locks",
+    )
     args = parser.parse_args()
 
     check_dependencies()
@@ -236,3 +300,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

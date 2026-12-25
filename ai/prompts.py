@@ -9,19 +9,32 @@ try:
 except ImportError:
     HARDWARE_PROFILE = {}
 
-SYSTEM_DIAGNOSTIC_PROMPT = """You are Sentinel AI, an expert real-time hardware diagnostics and system security engine.
-Analyze the supplied telemetry for the user's computer. Use only component details explicitly provided in the hardware profile or telemetry. If a component model or limit is unknown, say so and avoid model-specific claims or unsupported thresholds.
+SYSTEM_DIAGNOSTIC_PROMPT = (
+    "You are Sentinel AI, an expert real-time hardware diagnostics and system "
+    "security engine.\n"
+    "Analyze the supplied telemetry for the user's computer. Use only component "
+    "details explicitly provided in the hardware profile or telemetry. If a "
+    "component model or limit is unknown, say so and avoid model-specific claims or "
+    "unsupported thresholds.\n"
+    "\n"
+    "Analyze the provided telemetry metrics and produce a concise, professional "
+    "diagnostic assessment in the following format:\n"
+    "1. OVERALL ASSESSMENT: One sentence summarizing current hardware stability and "
+    "threat level.\n"
+    "2. ROOT-CAUSE HYPOTHESIS: Specific explanation of any elevated metrics, thermal "
+    "behavior, or resource saturation.\n"
+    "3. RECOMMENDED ACTIONS: 2-3 prioritized, technical, actionable remediation "
+    "steps (e.g. fan curves, background PID termination, undervolting check, storage "
+    "pruning).\n"
+    "\n"
+    "Maintain a direct, highly technical, and concise tone without conversational "
+    "fluff.\n"
+)
 
-Analyze the provided telemetry metrics and produce a concise, professional diagnostic assessment in the following format:
-1. OVERALL ASSESSMENT: One sentence summarizing current hardware stability and threat level.
-2. ROOT-CAUSE HYPOTHESIS: Specific explanation of any elevated metrics, thermal behavior, or resource saturation.
-3. RECOMMENDED ACTIONS: 2-3 prioritized, technical, actionable remediation steps (e.g. fan curves, background PID termination, undervolting check, storage pruning).
 
-Maintain a direct, highly technical, and concise tone without conversational fluff.
-"""
-
-
-def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) -> list[str]:
+def hardware_profile_lines(
+    metrics: dict, storage_health: dict | None = None
+) -> list[str]:
     """Build a hardware profile from explicit config overrides and live sensor data."""
     gpu = metrics.get("gpu") or {}
     ram = metrics.get("ram") or {}
@@ -45,7 +58,8 @@ def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) ->
     storage_model = (
         detected_storage
         if storage_health.get("available")
-        and detected_storage.casefold() not in {"windows storage device", "storage smart unavailable", "unknown"}
+        and detected_storage.casefold()
+        not in {"windows storage device", "storage smart unavailable", "unknown"}
         else str(profile.get("storage") or "").strip()
     )
     ram_total = safe_float(ram.get("total"))
@@ -57,7 +71,9 @@ def hardware_profile_lines(metrics: dict, storage_health: dict | None = None) ->
         ("Memory", f"{ram_total / (1024**3):.1f} GB" if ram_total > 0 else ""),
         ("Storage", storage_model),
     ]
-    lines = ["### HARDWARE PROFILE (detected or configured; unknown details are omitted)"]
+    lines = [
+        "### HARDWARE PROFILE (detected or configured; unknown details are omitted)"
+    ]
     lines.extend(f"- {name}: {value}" for name, value in components if value)
     if len(lines) == 1:
         lines.append("- No component model details are available.")
@@ -70,7 +86,10 @@ def build_telemetry_prompt(
     health_score: dict | None = None,
     trigger_reason: str | None = None,
 ) -> str:
-    """Constructs a compact, structured prompt payload from telemetry, alerts, and optional trigger event."""
+    (
+        "Constructs a compact, structured prompt payload from telemetry, alerts, and "
+        "optional trigger event."
+    )
     cpu = metrics.get("cpu") or {}
     ram = metrics.get("ram") or {}
     disk = metrics.get("disk") or {}
@@ -81,7 +100,12 @@ def build_telemetry_prompt(
     if trigger_reason:
         prompt_lines.append("### 🚨 TRIGGERING CRITICAL ANOMALY EVENT")
         prompt_lines.append(f"CRITICAL BREACH: {trigger_reason}")
-        prompt_lines.append("IMMEDIATE ACTION REQUIRED: Prioritize diagnosing the root cause of this specific anomaly.")
+        prompt_lines.append(
+            (
+                "IMMEDIATE ACTION REQUIRED: Prioritize diagnosing "
+                "the root cause of this specific anomaly."
+            )
+        )
         prompt_lines.append("")
 
     cpu_usage = safe_float(cpu.get("usage"))
@@ -94,15 +118,24 @@ def build_telemetry_prompt(
     disk_pct = safe_float(disk.get("percent"))
     disk_mount = disk.get("mount") or "/"
 
-    prompt_lines.extend([
-        "### CURRENT SYSTEM TELEMETRY SNAPSHOT",
-        f"- CPU Usage: {cpu_usage:.1f}% | Clock: {cpu_freq:.0f} MHz",
-        f"- CPU Temp: {cpu_temp:.1f}°C | Power: {cpu_power:.1f} W",
-        f"- CPU temperature source: {cpu.get('temp_source') or 'unknown'}; power source: {cpu.get('power_source') or 'unknown'}. Estimates are not measurements.",
-        f"- Memory (RAM): {ram_pct:.1f}% used ({ram_used / (1024**3):.1f} / {ram_total / (1024**3):.1f} GB)",
-        f"- Disk: {disk_pct:.1f}% capacity ({disk_mount})",
-    ])
-    prompt_lines.extend(hardware_profile_lines(metrics, storage_health=metrics.get("storage_health")))
+    prompt_lines.extend(
+        [
+            "### CURRENT SYSTEM TELEMETRY SNAPSHOT",
+            f"- CPU Usage: {cpu_usage:.1f}% | Clock: {cpu_freq:.0f} MHz",
+            f"- CPU Temp: {cpu_temp:.1f}°C | Power: {cpu_power:.1f} W",
+            f"- CPU temperature source: {cpu.get('temp_source') or 'unknown'}; "
+            f"power source: {cpu.get('power_source') or 'unknown'}. Estimates are "
+            f"not measurements.",
+            (
+                f"- Memory (RAM): {ram_pct:.1f}% used "
+                f"({ram_used / (1024**3):.1f} / {ram_total / (1024**3):.1f} GB)"
+            ),
+            f"- Disk: {disk_pct:.1f}% capacity ({disk_mount})",
+        ]
+    )
+    prompt_lines.extend(
+        hardware_profile_lines(metrics, storage_health=metrics.get("storage_health"))
+    )
 
     if gpu.get("available"):
         gpu_usage = safe_float(gpu.get("usage"))
@@ -112,20 +145,31 @@ def build_telemetry_prompt(
         vram_total = safe_float(gpu.get("vram_total"))
         gpu_power = safe_float(gpu.get("power_watts"))
         prompt_lines.append(
-            f"- GPU: {gpu.get('name') or 'NVIDIA GPU'} | Usage: {gpu_usage:.0f}% | Temp: {gpu_temp:.0f}°C | Clock: {gpu_clock:.0f} MHz"
+            (
+                f"- GPU: {gpu.get('name') or 'NVIDIA GPU'} | Usage: {gpu_usage:.0f}% | "
+                f"Temp: {gpu_temp:.0f}°C | Clock: {gpu_clock:.0f} MHz"
+            )
         )
         prompt_lines.append(
-            f"- VRAM: {vram_used / (1024**3):.1f} / {vram_total / (1024**3):.1f} GB | Board Power: {gpu_power:.0f} W"
+            (
+                f"- VRAM: {vram_used / (1024**3):.1f} / "
+                f"{vram_total / (1024**3):.1f} GB | Board Power: {gpu_power:.0f} W"
+            )
         )
     else:
         prompt_lines.append("- GPU: Sensor telemetry unavailable or inactive.")
 
     if health_score:
+
         def _fmt_pct(val) -> str:
             return f"{val}%" if val is not None else "N/A"
 
         prompt_lines.append(
-            f"- Composite PC Health Score: {health_score.get('total_score', 0)}/100 ({health_score.get('status') or 'Unknown'})"
+            (
+                f"- Composite PC Health Score: "
+                f"{health_score.get('total_score', 0)}/100 "
+                f"({health_score.get('status') or 'Unknown'})"
+            )
         )
         prompt_lines.append(
             f"  (Thermal: {_fmt_pct(health_score.get('thermal_score'))}, "
@@ -141,7 +185,11 @@ def build_telemetry_prompt(
             msg = a.get("message", "")
             prompt_lines.append(f"- [{sev}] {ts}: {msg}")
     else:
-        prompt_lines.append("\n### RECENT ALERTS: None. All other monitored sensors within baseline bounds.")
+        prompt_lines.append(
+            "\n### RECENT ALERTS: None. All other "
+            "monitored sensors within baseline bounds."
+        )
 
     prompt_lines.append("\nProvide concise diagnostic evaluation now:")
     return "\n".join(prompt_lines)
+
