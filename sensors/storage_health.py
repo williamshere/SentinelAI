@@ -4,6 +4,7 @@ The query is cached per drive because CIM storage enumeration is relatively
 expensive. When Windows does not expose SMART data, the result explicitly
 identifies itself as unavailable instead of pretending it is a measured value.
 """
+
 from __future__ import annotations
 
 import math
@@ -110,7 +111,9 @@ def _query_windows_storage(letter: str) -> dict[str, Any]:
             )
         except Exception:
             try:
-                counters = list(storage.MSFT_StorageReliabilityCounter(DeviceId=str(disk_number)))
+                counters = list(
+                    storage.MSFT_StorageReliabilityCounter(DeviceId=str(disk_number))
+                )
             except Exception:
                 counters = []
 
@@ -132,7 +135,9 @@ def _query_windows_storage(letter: str) -> dict[str, Any]:
             pythoncom.CoUninitialize()
 
 
-def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) -> dict[str, Any]:
+def get_storage_health(
+    drive_letter: str = "C:", force_refresh: bool = False
+) -> dict[str, Any]:
     """Return cached Windows reliability data queried through Python WMI bindings."""
     letter = _normalize_drive_letter(drive_letter)
     if letter is None:
@@ -143,7 +148,11 @@ def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) ->
         entry = _cache.get(letter)
         if entry is not None and not force_refresh:
             cached_at, cached_result = entry
-            ttl = CACHE_TTL_SECONDS if cached_result.get("available") else FAILURE_CACHE_TTL_SECONDS
+            ttl = (
+                CACHE_TTL_SECONDS
+                if cached_result.get("available")
+                else FAILURE_CACHE_TTL_SECONDS
+            )
             if (now - cached_at) < ttl:
                 return dict(cached_result)
 
@@ -158,6 +167,7 @@ def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) ->
         if not isinstance(raw, dict) or not raw:
             result_data = _fallback("windows_storage_api_unavailable")
         else:
+
             def optional_number(key: str, cast=float):
                 value = raw.get(key)
                 if value is None or value == "" or isinstance(value, bool):
@@ -177,7 +187,9 @@ def get_storage_health(drive_letter: str = "C:", force_refresh: bool = False) ->
             result_data = {
                 "model": str(raw.get("Model") or "Windows storage device"),
                 "media_type": _normalize_media_type(raw.get("MediaType")),
-                "health_percent": round(max(0.0, 100.0 - wear), 1) if wear is not None else None,
+                "health_percent": round(max(0.0, 100.0 - wear), 1)
+                if wear is not None
+                else None,
                 "wear_percent": wear,
                 "tbw_terabytes": None,
                 "temperature_c": optional_number("Temperature"),

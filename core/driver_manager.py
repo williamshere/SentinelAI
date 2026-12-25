@@ -1,8 +1,10 @@
-"""
-core/driver_manager.py - Windows System Hardware Driver Audit & Update Manager.
-Inspects installed drivers (Display/GPU, Chipset, Audio, Network, Storage) via pnputil and WMI,
-detects driver versioning and age, and provides one-click update actions.
-"""
+(
+    "\ncore/driver_manager.py - Windows System Hardware Driver Audit & Update "
+    "Manager.\nInspects installed drivers (Display/GPU, Chipset, Audio, Network, "
+    "Storage) via pnputil and WMI,\ndetects driver versioning and age, and provides "
+    "one-click update actions.\n"
+)
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -16,7 +18,10 @@ logger = logging.getLogger("sentinel.drivers")
 
 
 def _parse_driver_date(raw_value: Any) -> str:
-    """Normalize DriverDate values (YYYY-MM-DD, /Date(ms)/, or DMTF YYYYMMDD...) to YYYY-MM-DD."""
+    (
+        "Normalize DriverDate values (YYYY-MM-DD, /Date(ms)/, or DMTF YYYYMMDD...) to "
+        "YYYY-MM-DD."
+    )
     if not raw_value:
         return "Unknown"
     text = str(raw_value).strip()
@@ -36,7 +41,9 @@ def _parse_driver_date(raw_value: Any) -> str:
     if ms_match:
         try:
             ms = int(ms_match.group(1))
-            return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d")
+            return datetime.fromtimestamp(ms / 1000.0, tz=timezone.utc).strftime(
+                "%Y-%m-%d"
+            )
         except (OSError, OverflowError, ValueError):
             return "Unknown"
 
@@ -90,15 +97,21 @@ class DriverManager:
                 device_name = str(getattr(driver, "DeviceName", "") or "")
                 if device_class.upper() not in categories or not device_name:
                     continue
-                items.append({
-                    "DeviceName": device_name,
-                    "DeviceClass": device_class,
-                    "DriverVersion": str(getattr(driver, "DriverVersion", "") or ""),
-                    "DriverDate": getattr(driver, "DriverDate", None),
-                    "Manufacturer": str(getattr(driver, "Manufacturer", "") or ""),
-                    "IsSigned": bool(getattr(driver, "IsSigned", False)),
-                })
-            return sorted(items, key=lambda item: (item["DeviceClass"], item["DeviceName"]))
+                items.append(
+                    {
+                        "DeviceName": device_name,
+                        "DeviceClass": device_class,
+                        "DriverVersion": str(
+                            getattr(driver, "DriverVersion", "") or ""
+                        ),
+                        "DriverDate": getattr(driver, "DriverDate", None),
+                        "Manufacturer": str(getattr(driver, "Manufacturer", "") or ""),
+                        "IsSigned": bool(getattr(driver, "IsSigned", False)),
+                    }
+                )
+            return sorted(
+                items, key=lambda item: (item["DeviceClass"], item["DeviceName"])
+            )
         finally:
             if initialized:
                 pythoncom.CoUninitialize()
@@ -124,14 +137,16 @@ class DriverManager:
             elif "SCSI" in cls or "HDC" in cls:
                 category = "Storage Controller"
 
-            results.append({
-                "device_name": name,
-                "category": category,
-                "version": ver,
-                "driver_date": date_str,
-                "manufacturer": mfg,
-                "status": "Installed & Active",
-            })
+            results.append(
+                {
+                    "device_name": name,
+                    "category": category,
+                    "version": ver,
+                    "driver_date": date_str,
+                    "manufacturer": mfg,
+                    "status": "Installed & Active",
+                }
+            )
         return results
 
     def scan_for_hardware_changes(self) -> tuple[bool, str]:
@@ -144,10 +159,18 @@ class DriverManager:
                 capture_output=True,
                 text=True,
                 timeout=15.0,
-                creationflags=subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                creationflags=subprocess.CREATE_NO_WINDOW
+                if hasattr(subprocess, "CREATE_NO_WINDOW")
+                else 0,
             )
             if res.returncode != 0:
-                return False, f"Hardware scan failed (exit {res.returncode}). Administrator access may be required."
+                return (
+                    False,
+                    (
+                        f"Hardware scan failed (exit {res.returncode}). "
+                        f"Administrator access may be required."
+                    ),
+                )
             return True, "Plug and Play scan completed. Hardware drivers re-enumerated."
         except Exception as e:
             return False, f"Hardware scan error: {e}"
@@ -160,9 +183,15 @@ class DriverManager:
             if hasattr(os, "startfile"):
                 os.startfile("devmgmt.msc")
             else:
-                flags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+                flags = (
+                    subprocess.CREATE_NO_WINDOW
+                    if hasattr(subprocess, "CREATE_NO_WINDOW")
+                    else 0
+                )
                 subprocess.Popen(["mmc.exe", "devmgmt.msc"], creationflags=flags)
             return True
         except Exception as e:
             logger.debug(f"Failed to launch Device Manager: {e}")
             return False
+
+

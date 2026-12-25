@@ -2,6 +2,7 @@
 database/manager.py - SQLite telemetry and alert persistence manager.
 Supports CPU and GPU thermal/wattage metrics with automatic schema migration.
 """
+
 import logging
 import threading
 from contextlib import closing, contextmanager
@@ -18,7 +19,6 @@ except ImportError:
     RETENTION_DAYS = 7
 
 
-
 # Whitelist of telemetry columns the History view may chart. Metric names are
 # validated against this map before reaching SQL, so UI input can never inject
 # a column name.
@@ -30,6 +30,8 @@ HISTORY_METRIC_COLUMNS = {
     "gpu_usage": "GPU Usage (%)",
     "gpu_temp": "GPU Temperature (°C)",
 }
+
+
 class DatabaseManager:
     def __init__(self, db_path: Path = DATABASE_PATH):
         self.db_path = Path(db_path)
@@ -67,8 +69,9 @@ class DatabaseManager:
         """
         try:
             self._create_schema()
-        except sqlite3.Error as e:
-            corrupt_name = f"{self.db_path.name}.corrupt.{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
+        except sqlite3.Error:
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+            corrupt_name = f"{self.db_path.name}.corrupt.{stamp}"
             try:
                 self.db_path.rename(self.db_path.parent / corrupt_name)
             except OSError:
@@ -87,7 +90,8 @@ class DatabaseManager:
                 self._create_schema()
             except sqlite3.Error as e2:
                 raise RuntimeError(
-                    f"Sentinel AI could not initialize its database at {self.db_path}: {e2}"
+                    f"Sentinel AI could not initialize "
+                    f"its database at {self.db_path}: {e2}"
                 ) from e2
         # Keep the telemetry tables bounded: prune snapshots/alerts older than
         # the configured retention window.  A prune failure must never break startup.
@@ -131,18 +135,26 @@ class DatabaseManager:
                 cursor.execute("PRAGMA table_info(telemetry_snapshots);")
                 existing_cols = {row["name"] for row in cursor.fetchall()}
 
-                for col_name, col_type in (("cpu_temp", "REAL"), ("cpu_power_watts", "REAL")):
+                for col_name, col_type in (
+                    ("cpu_temp", "REAL"),
+                    ("cpu_power_watts", "REAL"),
+                ):
                     if col_name not in existing_cols:
                         try:
-                            cursor.execute(f"ALTER TABLE telemetry_snapshots ADD COLUMN {col_name} {col_type};")
+                            cursor.execute(
+                                f"ALTER TABLE telemetry_snapshots "
+                                f"ADD COLUMN {col_name} {col_type};"
+                            )
                         except sqlite3.OperationalError as exc:
                             if "duplicate column" not in str(exc).lower():
-                                logger.warning("Schema migration failed for %s: %s", col_name, exc)
+                                logger.warning(
+                                    "Schema migration failed for %s: %s", col_name, exc
+                                )
                                 raise
 
                 # Index for fast rolling time-range lookups
                 cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp 
+                    CREATE INDEX IF NOT EXISTS idx_telemetry_timestamp
                     ON telemetry_snapshots(timestamp);
                 """)
 
@@ -158,7 +170,7 @@ class DatabaseManager:
                 """)
 
                 cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_alerts_timestamp 
+                    CREATE INDEX IF NOT EXISTS idx_alerts_timestamp
                     ON system_alerts(timestamp);
                 """)
 
@@ -189,7 +201,7 @@ class DatabaseManager:
                 """)
 
                 cursor.execute("""
-                    CREATE INDEX IF NOT EXISTS idx_gaming_sessions_start 
+                    CREATE INDEX IF NOT EXISTS idx_gaming_sessions_start
                     ON gaming_sessions(start_time);
                 """)
 
@@ -258,40 +270,55 @@ class DatabaseManager:
         disk = metrics.get("disk") or {}
         gpu = metrics.get("gpu") or {}
 
-        ram_used_gb = round(self._req_float(ram.get("used"), 0.0) / (1024 ** 3), 2)
+        ram_used_gb = round(self._req_float(ram.get("used"), 0.0) / (1024**3), 2)
         gpu_available = bool(gpu.get("available"))
-        gpu_vram_gb = round(self._req_float(gpu.get("vram_used"), 0.0) / (1024 ** 3), 2) if gpu_available else 0.0
+        gpu_vram_gb = (
+            round(self._req_float(gpu.get("vram_used"), 0.0) / (1024**3), 2)
+            if gpu_available
+            else 0.0
+        )
 
         raw_cpu_temp = self._opt_float(cpu.get("temperature"))
-        if cpu.get("temp_available") is False or raw_cpu_temp is None or raw_cpu_temp <= 0.0:
+        if (
+            cpu.get("temp_available") is False
+            or raw_cpu_temp is None
+            or raw_cpu_temp <= 0.0
+        ):
             cpu_temp = None
         else:
             cpu_temp = raw_cpu_temp
 
-        raw_gpu_temp = self._opt_float(gpu.get("temperature")) if gpu_available else None
-        gpu_temp = None if (raw_gpu_temp is None or raw_gpu_temp <= 0.0) else raw_gpu_temp
+        raw_gpu_temp = (
+            self._opt_float(gpu.get("temperature")) if gpu_available else None
+        )
+        gpu_temp = (
+            None if (raw_gpu_temp is None or raw_gpu_temp <= 0.0) else raw_gpu_temp
+        )
 
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO telemetry_snapshots (
                     timestamp, cpu_usage, cpu_freq, cpu_temp, cpu_power_watts,
                     ram_percent, ram_used_gb, disk_percent,
                     gpu_usage, gpu_temp, gpu_power_watts, gpu_vram_used_gb
                 ) VALUES (CURRENT_TIMESTAMP, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """, (
-                self._req_float(cpu.get("usage"), 0.0),
-                self._opt_float(cpu.get("frequency", 0.0)),
-                cpu_temp,
-                self._opt_float(cpu.get("power_watts")),
-                self._req_float(ram.get("percent"), 0.0),
-                ram_used_gb,
-                self._req_float(disk.get("percent"), 0.0),
-                self._opt_float(gpu.get("usage")) if gpu_available else None,
-                gpu_temp,
-                self._opt_float(gpu.get("power_watts")) if gpu_available else None,
-                gpu_vram_gb,
-            ))
+            """,
+                (
+                    self._req_float(cpu.get("usage"), 0.0),
+                    self._opt_float(cpu.get("frequency", 0.0)),
+                    cpu_temp,
+                    self._opt_float(cpu.get("power_watts")),
+                    self._req_float(ram.get("percent"), 0.0),
+                    ram_used_gb,
+                    self._req_float(disk.get("percent"), 0.0),
+                    self._opt_float(gpu.get("usage")) if gpu_available else None,
+                    gpu_temp,
+                    self._opt_float(gpu.get("power_watts")) if gpu_available else None,
+                    gpu_vram_gb,
+                ),
+            )
             conn.commit()
             return cursor.lastrowid
 
@@ -299,10 +326,13 @@ class DatabaseManager:
         """Record an alert event in the persistent log."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO system_alerts (timestamp, alert_key, severity, message)
                 VALUES (CURRENT_TIMESTAMP, ?, ?, ?);
-            """, (alert_key, severity, message))
+            """,
+                (alert_key, severity, message),
+            )
             conn.commit()
             return cursor.lastrowid
 
@@ -311,26 +341,32 @@ class DatabaseManager:
         cutoff = datetime.now(timezone.utc) - timedelta(minutes=minutes)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT timestamp, cpu_usage, cpu_freq, cpu_temp, cpu_power_watts,
                        ram_percent, ram_used_gb, disk_percent,
                        gpu_usage, gpu_temp, gpu_power_watts, gpu_vram_used_gb
                 FROM telemetry_snapshots
                 WHERE timestamp >= ?
                 ORDER BY timestamp ASC, id ASC;
-            """, (cutoff.strftime("%Y-%m-%d %H:%M:%S"),))
+            """,
+                (cutoff.strftime("%Y-%m-%d %H:%M:%S"),),
+            )
             return [dict(row) for row in cursor.fetchall()]
 
     def get_recent_alerts(self, limit: int = 50) -> list[dict]:
         """Fetch the most recent alert logs."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT timestamp, alert_key, severity, message
                 FROM system_alerts
                 ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
-            """, (limit,))
+            """,
+                (limit,),
+            )
             return [dict(row) for row in cursor.fetchall()]
 
     def prune_old_records(self, retention_days: int = 7) -> tuple[int, int]:
@@ -342,21 +378,30 @@ class DatabaseManager:
         cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("DELETE FROM telemetry_snapshots WHERE timestamp < ?;", (cutoff_str,))
+            cursor.execute(
+                "DELETE FROM telemetry_snapshots WHERE timestamp < ?;", (cutoff_str,)
+            )
             deleted_snapshots = cursor.rowcount
-            cursor.execute("DELETE FROM system_alerts WHERE timestamp < ?;", (cutoff_str,))
+            cursor.execute(
+                "DELETE FROM system_alerts WHERE timestamp < ?;", (cutoff_str,)
+            )
             deleted_alerts = cursor.rowcount
             conn.commit()
             return deleted_snapshots, deleted_alerts
 
-    def start_gaming_session(self, game_title: str, process_name: str | None = None) -> int:
+    def start_gaming_session(
+        self, game_title: str, process_name: str | None = None
+    ) -> int:
         """Record the beginning of a gaming session. Returns session ID."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO gaming_sessions (game_title, process_name, start_time)
                 VALUES (?, ?, CURRENT_TIMESTAMP);
-            """, (game_title, process_name))
+            """,
+                (game_title, process_name),
+            )
             conn.commit()
             return cursor.lastrowid
 
@@ -364,7 +409,8 @@ class DatabaseManager:
         """Update a gaming session record with final aggregated telemetry statistics."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 UPDATE gaming_sessions SET
                     end_time = CURRENT_TIMESTAMP,
                     duration_seconds = ?,
@@ -383,24 +429,26 @@ class DatabaseManager:
                     throttle_incidents = ?,
                     health_score_impact = ?
                 WHERE id = ?;
-            """, (
-                stats.get("duration_seconds", 0),
-                stats.get("avg_cpu_temp", 0.0),
-                stats.get("max_cpu_temp", 0.0),
-                stats.get("avg_gpu_temp", 0.0),
-                stats.get("max_gpu_temp", 0.0),
-                stats.get("avg_gpu_usage", 0.0),
-                stats.get("max_gpu_usage", 0.0),
-                stats.get("avg_cpu_usage", 0.0),
-                stats.get("max_cpu_usage", 0.0),
-                stats.get("avg_gpu_power_watts", 0.0),
-                stats.get("max_gpu_power_watts", 0.0),
-                stats.get("avg_cpu_power_watts", 0.0),
-                stats.get("max_cpu_power_watts", 0.0),
-                stats.get("throttle_incidents", 0),
-                stats.get("health_score_impact", 0.0),
-                session_id
-            ))
+            """,
+                (
+                    stats.get("duration_seconds", 0),
+                    stats.get("avg_cpu_temp", 0.0),
+                    stats.get("max_cpu_temp", 0.0),
+                    stats.get("avg_gpu_temp", 0.0),
+                    stats.get("max_gpu_temp", 0.0),
+                    stats.get("avg_gpu_usage", 0.0),
+                    stats.get("max_gpu_usage", 0.0),
+                    stats.get("avg_cpu_usage", 0.0),
+                    stats.get("max_cpu_usage", 0.0),
+                    stats.get("avg_gpu_power_watts", 0.0),
+                    stats.get("max_gpu_power_watts", 0.0),
+                    stats.get("avg_cpu_power_watts", 0.0),
+                    stats.get("max_cpu_power_watts", 0.0),
+                    stats.get("throttle_incidents", 0),
+                    stats.get("health_score_impact", 0.0),
+                    session_id,
+                ),
+            )
             conn.commit()
             return cursor.rowcount > 0
 
@@ -408,7 +456,8 @@ class DatabaseManager:
         """Fetch latest gaming sessions."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT id, game_title, process_name, start_time, end_time,
                        duration_seconds, avg_cpu_temp, max_cpu_temp,
                        avg_gpu_temp, max_gpu_temp, avg_gpu_usage, max_gpu_usage,
@@ -417,16 +466,21 @@ class DatabaseManager:
                 FROM gaming_sessions
                 ORDER BY start_time DESC, id DESC
                 LIMIT ?;
-            """, (limit,))
+            """,
+                (limit,),
+            )
             return [dict(row) for row in cursor.fetchall()]
 
     def get_gaming_session(self, session_id: int) -> dict | None:
         """Fetch a single gaming session by ID."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT * FROM gaming_sessions WHERE id = ?;
-            """, (session_id,))
+            """,
+                (session_id,),
+            )
             row = cursor.fetchone()
             return dict(row) if row else None
 
@@ -438,20 +492,32 @@ class DatabaseManager:
         median_temp_at_high_load: float,
         hotspot_delta: float,
         daily_tbw_gigabytes: float,
-        sample_count: int
+        sample_count: int,
     ) -> int:
         """Record a calculated rolling hardware degradation baseline."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                INSERT INTO hardware_baselines (
-                    component, period_days, avg_thermal_resistance,
-                    median_temp_at_high_load, hotspot_delta, daily_tbw_gigabytes, sample_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?);
-            """, (
-                component, period_days, avg_thermal_resistance,
-                median_temp_at_high_load, hotspot_delta, daily_tbw_gigabytes, sample_count
-            ))
+            cursor.execute(
+                (
+                    "\n"
+                    "                INSERT INTO hardware_baselines (\n"
+                    "                    component, period_days, "
+                    "avg_thermal_resistance,\n"
+                    "                    median_temp_at_high_load, hotspot_delta, "
+                    "daily_tbw_gigabytes, sample_count\n"
+                    "                ) VALUES (?, ?, ?, ?, ?, ?, ?);\n"
+                    "            "
+                ),
+                (
+                    component,
+                    period_days,
+                    avg_thermal_resistance,
+                    median_temp_at_high_load,
+                    hotspot_delta,
+                    daily_tbw_gigabytes,
+                    sample_count,
+                ),
+            )
             conn.commit()
             return cursor.lastrowid
 
@@ -459,12 +525,15 @@ class DatabaseManager:
         """Fetch historical baselines for a specific hardware component."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT * FROM hardware_baselines
                 WHERE component = ?
                 ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
-            """, (component, limit))
+            """,
+                (component, limit),
+            )
             return [dict(row) for row in cursor.fetchall()]
 
     def record_predictive_event(
@@ -473,20 +542,26 @@ class DatabaseManager:
         severity: str,
         degradation_percent: float,
         estimated_days_to_maintenance: int,
-        recommended_action: str
+        recommended_action: str,
     ) -> int:
         """Log a predictive maintenance event."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 INSERT INTO predictive_maintenance_events (
                     category, severity, degradation_percent,
                     estimated_days_to_maintenance, recommended_action
                 ) VALUES (?, ?, ?, ?, ?);
-            """, (
-                category, severity, degradation_percent,
-                estimated_days_to_maintenance, recommended_action
-            ))
+            """,
+                (
+                    category,
+                    severity,
+                    degradation_percent,
+                    estimated_days_to_maintenance,
+                    recommended_action,
+                ),
+            )
             conn.commit()
             return cursor.lastrowid
 
@@ -494,19 +569,25 @@ class DatabaseManager:
         """Fetch recent predictive maintenance events."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT * FROM predictive_maintenance_events
                 ORDER BY timestamp DESC, id DESC
                 LIMIT ?;
-            """, (limit,))
+            """,
+                (limit,),
+            )
             return [dict(row) for row in cursor.fetchall()]
+
     def _history_column(self, metric: str) -> str:
         """Return the SQL column for a History metric or fail closed."""
         if metric not in HISTORY_METRIC_COLUMNS:
             raise ValueError(f"Unknown history metric: {metric!r}")
         return metric
 
-    def get_history_series(self, hours: float, metric: str, max_points: int = 240) -> list[tuple[str, float]]:
+    def get_history_series(
+        self, hours: float, metric: str, max_points: int = 240
+    ) -> list[tuple[str, float]]:
         """Return [(timestamp, value)] for one metric over the trailing window.
 
         Downsampled to at most max_points equal-width time buckets (bucket
@@ -519,11 +600,16 @@ class DatabaseManager:
         start = end - timedelta(hours=float(hours))
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            # `column` is allowlisted by _history_column(); identifiers cannot be
+            # parameterized, so this audited interpolation is marked nosec.
             cursor.execute(
-                f"SELECT timestamp, {column} FROM telemetry_snapshots "
+                f"SELECT timestamp, {column} FROM telemetry_snapshots "  # nosec B608
                 "WHERE timestamp >= ? AND timestamp <= ? AND "
-                f"{column} IS NOT NULL ORDER BY timestamp ASC, id ASC;",
-                (start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")),
+                f"{column} IS NOT NULL ORDER BY timestamp ASC, id ASC;",  # nosec B608
+                (
+                    start.strftime("%Y-%m-%d %H:%M:%S"),
+                    end.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
             )
             rows = [(r["timestamp"], float(r[column])) for r in cursor.fetchall()]
         if len(rows) <= max_points:
@@ -535,16 +621,23 @@ class DatabaseManager:
         buckets: dict[int, list[float]] = {}
         for ts, value in rows:
             try:
-                t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                t = datetime.strptime(ts, "%Y-%m-%d %H:%M:%S").replace(
+                    tzinfo=timezone.utc
+                )
             except (TypeError, ValueError):
                 continue
-            idx = max(0, min(int((t - start).total_seconds() // bucket_seconds), max_points - 1))
+            idx = max(
+                0,
+                min(int((t - start).total_seconds() // bucket_seconds), max_points - 1),
+            )
             buckets.setdefault(idx, []).append(value)
         series = []
         for idx in sorted(buckets):
             values = buckets[idx]
             bucket_start = start + timedelta(seconds=idx * bucket_seconds)
-            series.append((bucket_start.strftime("%Y-%m-%d %H:%M:%S"), sum(values) / len(values)))
+            series.append(
+                (bucket_start.strftime("%Y-%m-%d %H:%M:%S"), sum(values) / len(values))
+            )
         return series
 
     def get_history_stats(self, hours: float, metric: str) -> dict:
@@ -553,16 +646,24 @@ class DatabaseManager:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=float(hours))
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            # `column` is allowlisted by _history_column(); see note above.
             cursor.execute(
-                f"SELECT MIN({column}) AS mn, AVG({column}) AS av, MAX({column}) AS mx, "
-                f"COUNT({column}) AS n FROM telemetry_snapshots WHERE timestamp >= ?;",
+                f"SELECT MIN({column}) AS mn, "  # nosec B608
+                f"AVG({column}) AS av, MAX({column}) AS mx, "
+                f"COUNT({column}) AS n FROM telemetry_snapshots "
+                "WHERE timestamp >= ?;",
                 (cutoff.strftime("%Y-%m-%d %H:%M:%S"),),
             )
             row = cursor.fetchone()
         count = int(row["n"] or 0)
         if count == 0:
             return {"min": None, "avg": None, "max": None, "count": 0}
-        return {"min": float(row["mn"]), "avg": float(row["av"]), "max": float(row["mx"]), "count": count}
+        return {
+            "min": float(row["mn"]),
+            "avg": float(row["av"]),
+            "max": float(row["mx"]),
+            "count": count,
+        }
 
     def get_snapshots_in_range(self, start: datetime, end: datetime) -> list[dict]:
         """Return full snapshot rows between start and end (for CSV export)."""
@@ -572,12 +673,18 @@ class DatabaseManager:
                 "SELECT timestamp, cpu_usage, cpu_freq, cpu_temp, cpu_power_watts, "
                 "ram_percent, ram_used_gb, disk_percent, gpu_usage, gpu_temp, "
                 "gpu_power_watts, gpu_vram_used_gb FROM telemetry_snapshots "
-                "WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC, id ASC;",
-                (start.strftime("%Y-%m-%d %H:%M:%S"), end.strftime("%Y-%m-%d %H:%M:%S")),
+                "WHERE timestamp >= ? AND timestamp "
+                "<= ? ORDER BY timestamp ASC, id ASC;",
+                (
+                    start.strftime("%Y-%m-%d %H:%M:%S"),
+                    end.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
             )
             return [dict(r) for r in cursor.fetchall()]
 
-    def get_gaming_sessions_in_range(self, start: datetime, end: datetime) -> list[dict]:
+    def get_gaming_sessions_in_range(
+        self, start: datetime, end: datetime
+    ) -> list[dict]:
         """Return gaming sessions overlapping [start, end] (History markers)."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
@@ -586,6 +693,9 @@ class DatabaseManager:
                 "duration_seconds FROM gaming_sessions "
                 "WHERE start_time <= ? AND (end_time IS NULL OR end_time >= ?) "
                 "ORDER BY start_time ASC, id ASC;",
-                (end.strftime("%Y-%m-%d %H:%M:%S"), start.strftime("%Y-%m-%d %H:%M:%S")),
+                (
+                    end.strftime("%Y-%m-%d %H:%M:%S"),
+                    start.strftime("%Y-%m-%d %H:%M:%S"),
+                ),
             )
             return [dict(r) for r in cursor.fetchall()]

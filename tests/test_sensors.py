@@ -4,6 +4,7 @@ Validates CPU temperature and wattage metrics, dynamic TDP power curve,
 calibrated thermal fallback model, elevation detection, GPU NVML/gpustat handling,
 network delta clamping, RAM/disk degradation, and worker CLI argument validation.
 """
+
 import json
 import os
 import subprocess
@@ -18,28 +19,27 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import sensors
-import sensors.cpu as cpu_module
-import sensors.disk as disk_module
-import sensors.gpu as gpu_module
-import sensors.network as network_module
-import sensors.ram as ram_module
+import sensors  # noqa: E402
+import sensors.cpu as cpu_module  # noqa: E402
+import sensors.disk as disk_module  # noqa: E402
+import sensors.gpu as gpu_module  # noqa: E402
+import sensors.network as network_module  # noqa: E402
+import sensors.ram as ram_module  # noqa: E402
 
-from sensors.cpu import (
+from sensors.cpu import (  # noqa: E402
     _estimate_cpu_temperature,
     _get_cpu_power_watts,
     _get_cpu_temperature,
     get_cpu_info,
     is_admin,
 )
-from sensors.disk import get_disk_info, get_system_drive_mount
-from sensors.gpu import get_gpu_info
-from sensors.network import get_network_info
-from sensors.ram import get_ram_info
+from sensors.disk import get_disk_info, get_system_drive_mount  # noqa: E402
+from sensors.gpu import get_gpu_info  # noqa: E402
+from sensors.network import get_network_info  # noqa: E402
+from sensors.ram import get_ram_info  # noqa: E402
 
 
 class TestSensors(unittest.TestCase):
-
     def setUp(self):
         self._reset_sensor_globals()
 
@@ -176,7 +176,8 @@ class TestSensors(unittest.TestCase):
             self.assertEqual(info_raw["temperature"], 0.0)
             self.assertTrue(info_raw["available"])
 
-            # Default query with fallback provides calibrated estimate and flags is_estimated_temp=True
+            # Default query with fallback provides calibrated estimate and flags
+            # is_estimated_temp=True
             info_est = get_cpu_info(allow_fallback=True)
             self.assertFalse(info_est["temp_available"])  # Hardware driver unavailable
             self.assertTrue(info_est["is_estimated_temp"])
@@ -188,7 +189,9 @@ class TestSensors(unittest.TestCase):
         fake_sensors = [
             SimpleNamespace(SensorType="Temperature", Name="CPU Core #1", Value=61.2),
             SimpleNamespace(SensorType="Temperature", Name="CPU Package", Value=55.4),
-            SimpleNamespace(SensorType="Temperature", Name="CPU Core #2", Value=float("nan")),
+            SimpleNamespace(
+                SensorType="Temperature", Name="CPU Core #2", Value=float("nan")
+            ),
             SimpleNamespace(SensorType="Power", Name="CPU Package", Value=42.8),
         ]
         fake_wmi_instance = MagicMock()
@@ -220,7 +223,9 @@ class TestSensors(unittest.TestCase):
         class ChangedModeError(Exception):
             hresult = cpu_module._RPC_E_CHANGED_MODE
 
-        fake_pythoncom.CoInitializeEx.side_effect = ChangedModeError("already initialized")
+        fake_pythoncom.CoInitializeEx.side_effect = ChangedModeError(
+            "already initialized"
+        )
         cpu_module._wmi_available = True
 
         with (
@@ -246,7 +251,11 @@ class TestSensors(unittest.TestCase):
             patch.object(
                 cpu_module,
                 "_read_wmi_cpu_sensors",
-                return_value={"temperature": 50.0, "power_watts": 35.0, "source": "wmi_lhm"},
+                return_value={
+                    "temperature": 50.0,
+                    "power_watts": 35.0,
+                    "source": "wmi_lhm",
+                },
             ) as mock_wmi_read,
         ):
             info = get_cpu_info()
@@ -265,18 +274,27 @@ class TestSensors(unittest.TestCase):
     def test_ram_info_mock_and_keys(self):
         mock_psutil = MagicMock()
         mock_mem = MagicMock()
-        mock_mem.total = 32 * (1024 ** 3)
-        mock_mem.used = 14 * (1024 ** 3)
-        mock_mem.available = 18 * (1024 ** 3)
+        mock_mem.total = 32 * (1024**3)
+        mock_mem.used = 14 * (1024**3)
+        mock_mem.available = 18 * (1024**3)
         mock_mem.percent = 43.75
         mock_psutil.virtual_memory.return_value = mock_mem
 
         with patch.object(ram_module, "psutil", mock_psutil):
             info = get_ram_info()
-            self.assertTrue({"total", "used", "free", "available_bytes", "percent", "available"}.issubset(info))
+            self.assertTrue(
+                {
+                    "total",
+                    "used",
+                    "free",
+                    "available_bytes",
+                    "percent",
+                    "available",
+                }.issubset(info)
+            )
             self.assertEqual(info["percent"], 43.75)
-            self.assertEqual(info["available_bytes"], 18 * (1024 ** 3))
-            self.assertEqual(info["free"], 18 * (1024 ** 3))
+            self.assertEqual(info["available_bytes"], 18 * (1024**3))
+            self.assertEqual(info["free"], 18 * (1024**3))
             self.assertTrue(info["available"])
 
     def test_ram_info_degrades_without_psutil_or_on_nan(self):
@@ -296,15 +314,19 @@ class TestSensors(unittest.TestCase):
     def test_disk_info_mock_and_keys(self):
         mock_psutil = MagicMock()
         mock_disk = MagicMock()
-        mock_disk.total = 1000 * (1024 ** 3)
-        mock_disk.used = 450 * (1024 ** 3)
-        mock_disk.free = 550 * (1024 ** 3)
+        mock_disk.total = 1000 * (1024**3)
+        mock_disk.used = 450 * (1024**3)
+        mock_disk.free = 550 * (1024**3)
         mock_disk.percent = 45.0
         mock_psutil.disk_usage.return_value = mock_disk
 
         with patch.object(disk_module, "psutil", mock_psutil):
             info = get_disk_info()
-            self.assertTrue({"mount", "total", "used", "free", "percent", "available"}.issubset(info))
+            self.assertTrue(
+                {"mount", "total", "used", "free", "percent", "available"}.issubset(
+                    info
+                )
+            )
             self.assertEqual(info["percent"], 45.0)
             self.assertTrue(info["available"])
 
@@ -321,7 +343,7 @@ class TestSensors(unittest.TestCase):
             self.assertEqual(info["percent"], 0.0)
 
     def test_gpu_info_fallback(self):
-        """Verify get_gpu_info gracefully degrades without throwing when NVML is missing."""
+        "Verify get_gpu_info gracefully degrades without throwing when NVML is missing."
         with patch.object(gpu_module, "_ensure_nvml", return_value=False):
             info = get_gpu_info()
             self.assertIn("name", info)
@@ -381,9 +403,16 @@ class TestSensors(unittest.TestCase):
             fake_pynvml.nvmlShutdown.reset_mock()
             fake_pynvml.nvmlDeviceGetCount.return_value = 1
             fake_pynvml.nvmlDeviceGetHandleByIndex.return_value = "HANDLE_0"
-            fake_pynvml.nvmlDeviceGetName.side_effect = [RuntimeError("GPU reset"), b"RTX 5070"]
-            fake_pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(gpu=40)
-            fake_pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(used=1024, total=8192)
+            fake_pynvml.nvmlDeviceGetName.side_effect = [
+                RuntimeError("GPU reset"),
+                b"RTX 5070",
+            ]
+            fake_pynvml.nvmlDeviceGetUtilizationRates.return_value = SimpleNamespace(
+                gpu=40
+            )
+            fake_pynvml.nvmlDeviceGetMemoryInfo.return_value = SimpleNamespace(
+                used=1024, total=8192
+            )
             fake_pynvml.nvmlDeviceGetTemperature.return_value = 55
             fake_pynvml.nvmlDeviceGetPowerUsage.return_value = 120000
             fake_pynvml.nvmlDeviceGetClockInfo.return_value = 2100
@@ -417,13 +446,17 @@ class TestSensors(unittest.TestCase):
         mock_psutil.net_io_counters.side_effect = [
             SimpleNamespace(bytes_sent=1000, bytes_recv=2000),
             SimpleNamespace(bytes_sent=3000, bytes_recv=6000),
-            SimpleNamespace(bytes_sent=500, bytes_recv=1000),  # NIC reset / counter wrap
+            SimpleNamespace(
+                bytes_sent=500, bytes_recv=1000
+            ),  # NIC reset / counter wrap
             None,
         ]
 
         with (
             patch.object(network_module, "psutil", mock_psutil),
-            patch.object(network_module.time, "monotonic", side_effect=[10.0, 12.0, 14.0, 16.0]),
+            patch.object(
+                network_module.time, "monotonic", side_effect=[10.0, 12.0, 14.0, 16.0]
+            ),
         ):
             first = get_network_info()
             second = get_network_info()
@@ -447,7 +480,10 @@ class TestSensors(unittest.TestCase):
         self.assertEqual(missing["bytes_sent"], 0)
 
     def test_compute_worker_bad_cli_args_emit_json_error_without_launching_gui(self):
-        for args in (["--compute-worker", "cpu"], ["--compute-worker", "cpu", "bad", "10"]):
+        for args in (
+            ["--compute-worker", "cpu"],
+            ["--compute-worker", "cpu", "bad", "10"],
+        ):
             proc = subprocess.run(
                 [sys.executable, str(PROJECT_ROOT / "app.py"), *args],
                 cwd=str(PROJECT_ROOT),

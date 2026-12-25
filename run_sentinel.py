@@ -1,4 +1,5 @@
 """Launch SentinelAI with the first supported project virtual environment."""
+
 from __future__ import annotations
 
 import os
@@ -11,7 +12,9 @@ VIRTUAL_ENVS = (".venv313", ".venv", "pyside6_env")
 
 
 def find_python() -> Path | None:
-    suffix = Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
+    suffix = (
+        Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
+    )
     for name in VIRTUAL_ENVS:
         candidate = PROJECT_ROOT / name / suffix
         if candidate.is_file():

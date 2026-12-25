@@ -10,7 +10,9 @@ except ImportError:
 def get_system_drive_mount() -> str:
     """Resolve the active system drive mount point dynamically."""
     if os.name == "nt":
-        system_drive = (os.environ.get("SystemDrive") or "C:").strip().rstrip("\\/") or "C:"
+        system_drive = (os.environ.get("SystemDrive") or "C:").strip().rstrip(
+            "\\/"
+        ) or "C:"
         return f"{system_drive}\\"
     return "/"
 

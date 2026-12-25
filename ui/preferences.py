@@ -1,7 +1,16 @@
 """Editable preferences applied to the running telemetry worker."""
+
 import os
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QFormLayout, QSpinBox, QPushButton, QLabel, QHBoxLayout
+from PySide6.QtWidgets import (
+    QWidget,
+    QVBoxLayout,
+    QFormLayout,
+    QSpinBox,
+    QPushButton,
+    QLabel,
+    QHBoxLayout,
+)
 from core.settings import DEFAULTS, save_settings
 
 
@@ -10,14 +19,25 @@ class PreferencesWidget(QWidget):
 
     def __init__(self, settings):
         super().__init__()
-        self.setStyleSheet("""
-            QPushButton { background: #12344c; color: #e0f2fe; border: 1px solid #247292; border-radius: 6px; padding: 8px 14px; }
-            QPushButton:hover { background: #155e75; }
-            QPushButton:disabled { background: #15202d; color: #64748b; border-color: #243244; }
-            QSpinBox, QComboBox { background: #101f30; color: #e2e8f0; border: 1px solid #334155; border-radius: 4px; padding: 5px; }
-            QProgressBar { background: #101f30; border: 1px solid #243244; text-align: center; color: #cbd5e1; }
-            QProgressBar::chunk { background: #0891b2; }
-        """)
+        self.setStyleSheet(
+            (
+                "\n"
+                "            QPushButton { background: #12344c; "
+                "color: #e0f2fe; border: "
+                "1px solid #247292; border-radius: 6px; padding: 8px 14px; }\n"
+                "            QPushButton:hover { background: #155e75; }\n"
+                "            QPushButton:disabled { background: "
+                "#15202d; color: #64748b; "
+                "border-color: #243244; }\n"
+                "            QSpinBox, QComboBox { background: "
+                "#101f30; color: #e2e8f0; "
+                "border: 1px solid #334155; border-radius: 4px; padding: 5px; }\n"
+                "            QProgressBar { background: #101f30; border: 1px solid "
+                "#243244; text-align: center; color: #cbd5e1; }\n"
+                "            QProgressBar::chunk { background: #0891b2; }\n"
+                "        "
+            )
+        )
         self.settings = settings
         layout = QVBoxLayout(self)
         title = QLabel("Live controls • saved on this computer")
@@ -42,7 +62,12 @@ class PreferencesWidget(QWidget):
             self.fields[key] = spin
             form.addRow(label, spin)
         self.thresholds = {}
-        for prefix, label in (("cpu", "CPU usage %"), ("ram", "RAM usage %"), ("disk", "Disk usage %"), ("gpu_temp", "GPU temperature °C")):
+        for prefix, label in (
+            ("cpu", "CPU usage %"),
+            ("ram", "RAM usage %"),
+            ("disk", "Disk usage %"),
+            ("gpu_temp", "GPU temperature °C"),
+        ):
             row = QHBoxLayout()
             for level in ("high", "critical"):
                 key = f"{prefix}_{level}"
@@ -62,7 +87,9 @@ class PreferencesWidget(QWidget):
         buttons.addWidget(save)
         buttons.addWidget(reset)
         layout.addLayout(buttons)
-        self.message = QLabel("Changes apply after saving. Stress limits apply to the next test.")
+        self.message = QLabel(
+            "Changes apply after saving. Stress limits apply to the next test."
+        )
         self.message.setWordWrap(True)
         layout.addWidget(self.message)
 
@@ -76,11 +103,16 @@ class PreferencesWidget(QWidget):
     def save(self):
         data = dict(self.settings)
         data.update({k: spin.value() for k, spin in self.fields.items()})
-        data["thresholds"] = dict(self.settings["thresholds"], **{k: s.value() for k, s in self.thresholds.items()})
+        data["thresholds"] = dict(
+            self.settings["thresholds"],
+            **{k: s.value() for k, s in self.thresholds.items()},
+        )
         try:
             self.settings = save_settings(data)
         except (OSError, ValueError) as exc:
             self.message.setText(f"Settings were not saved: {exc}")
             return
         self.applied.emit(self.settings)
-        self.message.setText("Saved. Monitoring cadence and alert thresholds applied immediately.")
+        self.message.setText(
+            "Saved. Monitoring cadence and alert thresholds applied immediately."
+        )

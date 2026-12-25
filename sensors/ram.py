@@ -2,6 +2,7 @@
 sensors/ram.py - System memory telemetry.
 Degrades gracefully when psutil is unavailable.
 """
+
 import math
 
 try:

@@ -1,6 +1,7 @@
 """
 core package - Core desktop system integration for Sentinel AI.
 """
+
 from .autostart import (
     disable_autostart,
     enable_autostart,

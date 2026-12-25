@@ -3,6 +3,7 @@ tests/test_database.py - Verification for SQLite database operations.
 Validates WAL mode, telemetry persistence including CPU/GPU thermals & wattage,
 alert journaling, retention pruning, and non-destructive schema migrations.
 """
+
 import sqlite3
 import sys
 import tempfile
@@ -14,11 +15,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from database.manager import DatabaseManager
+from database.manager import DatabaseManager  # noqa: E402
 
 
 class TestDatabase(unittest.TestCase):
-
     def setUp(self):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.temp_dir.name) / "test_sentinel.db"
@@ -43,14 +43,14 @@ class TestDatabase(unittest.TestCase):
                 "temperature": 47.5,
                 "power_watts": 62.0,
             },
-            "ram": {"percent": 42.0, "used": 14 * (1024 ** 3)},
+            "ram": {"percent": 42.0, "used": 14 * (1024**3)},
             "disk": {"percent": 35.0},
             "gpu": {
                 "available": True,
                 "usage": 32.0,
                 "temperature": 55.0,
                 "power_watts": 115.0,
-                "vram_used": 4 * (1024 ** 3),
+                "vram_used": 4 * (1024**3),
             },
         }
 
@@ -80,15 +80,23 @@ class TestDatabase(unittest.TestCase):
     def test_prune_old_records(self):
         with self.db._get_connection() as conn:
             conn.execute(
-                "INSERT INTO telemetry_snapshots (timestamp, cpu_usage, ram_percent, ram_used_gb, disk_percent) "
+                "INSERT INTO telemetry_snapshots (timestamp, cpu_usage, "
+                "ram_percent, ram_used_gb, disk_percent) "
                 "VALUES (datetime('now', '-10 days'), 15.0, 40.0, 8.0, 30.0);"
             )
             conn.execute(
                 "INSERT INTO system_alerts (timestamp, alert_key, severity, message) "
-                "VALUES (datetime('now', '-10 days'), 'old_key', 'warning', 'Old alert');"
+                "VALUES (datetime('now', '-10 days'), "
+                "'old_key', 'warning', 'Old alert');"
             )
             conn.commit()
-        self.db.insert_snapshot({"cpu": {"usage": 20.0}, "ram": {"percent": 50.0, "used": 8 * (1024 ** 3)}, "disk": {"percent": 35.0}})
+        self.db.insert_snapshot(
+            {
+                "cpu": {"usage": 20.0},
+                "ram": {"percent": 50.0, "used": 8 * (1024**3)},
+                "disk": {"percent": 35.0},
+            }
+        )
         self.db.insert_alert("recent_key", "info", "Recent alert")
 
         deleted_snapshots, deleted_alerts = self.db.prune_old_records(retention_days=7)
@@ -107,6 +115,7 @@ class TestDatabase(unittest.TestCase):
 
     def test_corrupt_db_recovery_quarantines_db_and_sidecars(self):
         from unittest.mock import patch as _patch
+
         with tempfile.TemporaryDirectory() as tmp:
             bad_db = Path(tmp) / "corrupt.db"
             bad_db.write_bytes(b"not a valid sqlite database")
@@ -120,7 +129,9 @@ class TestDatabase(unittest.TestCase):
             self.assertFalse(wal.exists())
             self.assertFalse(shm.exists())
             quarantined = list(Path(tmp).glob("corrupt.db.corrupt.*"))
-            self.assertTrue(any(not p.name.endswith(("-wal", "-shm")) for p in quarantined))
+            self.assertTrue(
+                any(not p.name.endswith(("-wal", "-shm")) for p in quarantined)
+            )
             self.assertGreater(recovered.insert_alert("recovered", "info", "ok"), 0)
 
         with tempfile.TemporaryDirectory() as tmp2:
@@ -142,20 +153,40 @@ class TestDatabase(unittest.TestCase):
                 DatabaseManager(db_path=wal_db)
 
             quarantined2 = list(Path(tmp2).glob("wal_corrupt.db.corrupt.*"))
-            self.assertTrue(any(not p.name.endswith(("-wal", "-shm")) for p in quarantined2))
+            self.assertTrue(
+                any(not p.name.endswith(("-wal", "-shm")) for p in quarantined2)
+            )
             self.assertTrue(any(p.name.endswith("-wal") for p in quarantined2))
             self.assertTrue(any(p.name.endswith("-shm") for p in quarantined2))
 
     def test_insert_snapshot_handles_none_and_unavailable_gpu(self):
-        row_id = self.db.insert_snapshot({
-            "cpu": {"usage": None, "frequency": None, "temperature": 0.0, "temp_available": False, "power_watts": None},
-            "ram": {"percent": None, "used": None},
-            "disk": {"percent": None},
-            "gpu": {"available": False, "usage": 99.0, "temperature": 77.0, "power_watts": 250.0, "vram_used": 8 * (1024 ** 3)},
-        })
+        row_id = self.db.insert_snapshot(
+            {
+                "cpu": {
+                    "usage": None,
+                    "frequency": None,
+                    "temperature": 0.0,
+                    "temp_available": False,
+                    "power_watts": None,
+                },
+                "ram": {"percent": None, "used": None},
+                "disk": {"percent": None},
+                "gpu": {
+                    "available": False,
+                    "usage": 99.0,
+                    "temperature": 77.0,
+                    "power_watts": 250.0,
+                    "vram_used": 8 * (1024**3),
+                },
+            }
+        )
         self.assertGreater(row_id, 0)
         with self.db._get_connection() as conn:
-            row = dict(conn.execute("SELECT * FROM telemetry_snapshots WHERE id = ?;", (row_id,)).fetchone())
+            row = dict(
+                conn.execute(
+                    "SELECT * FROM telemetry_snapshots WHERE id = ?;", (row_id,)
+                ).fetchone()
+            )
         self.assertEqual(row["cpu_usage"], 0.0)
         self.assertIsNone(row["cpu_freq"])
         self.assertIsNone(row["cpu_temp"])
@@ -172,7 +203,8 @@ class TestDatabase(unittest.TestCase):
         with self.db._get_connection() as conn:
             for key in ("first", "second", "third"):
                 conn.execute(
-                    "INSERT INTO system_alerts (timestamp, alert_key, severity, message) "
+                    "INSERT INTO system_alerts (timestamp, "
+                    "alert_key, severity, message) "
                     "VALUES ('2026-01-01 12:00:00', ?, 'info', 'msg');",
                     (key,),
                 )
@@ -181,7 +213,10 @@ class TestDatabase(unittest.TestCase):
         self.assertEqual([a["alert_key"] for a in alerts], ["third", "second", "first"])
 
     def test_schema_migration_idempotent(self):
-        """Simulate older database schema without cpu_temp and verify non-destructive migration."""
+        (
+            "Simulate older database schema without cpu_temp and verify "
+            "non-destructive migration."
+        )
         legacy_dir = tempfile.TemporaryDirectory()
         legacy_db_path = Path(legacy_dir.name) / "legacy_sentinel.db"
 
@@ -202,12 +237,19 @@ class TestDatabase(unittest.TestCase):
                 gpu_vram_used_gb REAL
             );
         """)
-        conn.execute("""
-            INSERT INTO telemetry_snapshots (
-                timestamp, cpu_usage, cpu_freq, ram_percent, ram_used_gb, disk_percent,
-                gpu_usage, gpu_temp, gpu_power_watts, gpu_vram_used_gb
-            ) VALUES (CURRENT_TIMESTAMP, 25.0, 4200.0, 40.0, 12.0, 30.0, 10.0, 45.0, 80.0, 2.0);
-        """)
+        conn.execute(
+            (
+                "\n"
+                "            INSERT INTO telemetry_snapshots (\n"
+                "                timestamp, cpu_usage, cpu_freq, ram_percent, "
+                "ram_used_gb, disk_percent,\n"
+                "                gpu_usage, gpu_temp, "
+                "gpu_power_watts, gpu_vram_used_gb\n"
+                "            ) VALUES (CURRENT_TIMESTAMP, 25.0, 4200.0, 40.0, 12.0, "
+                "30.0, 10.0, 45.0, 80.0, 2.0);\n"
+                "        "
+            )
+        )
         conn.commit()
         conn.close()
 
@@ -225,10 +267,13 @@ class TestDatabase(unittest.TestCase):
             cursor.execute("SELECT cpu_usage, cpu_temp FROM telemetry_snapshots;")
             row = cursor.fetchone()
             self.assertEqual(row["cpu_usage"], 25.0)
-            self.assertIsNone(row["cpu_temp"])  # None for legacy rows prior to migration
+            self.assertIsNone(
+                row["cpu_temp"]
+            )  # None for legacy rows prior to migration
 
         legacy_dir.cleanup()
 
 
 if __name__ == "__main__":
     unittest.main()
+

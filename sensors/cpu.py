@@ -3,6 +3,7 @@ sensors/cpu.py - CPU utilization, frequency, temperature, and wattage telemetry 
 Hardened against COM threading leaks, crashes during extended runtimes, and includes
 calibrated standard-user thermal estimation when WMI elevation is restricted.
 """
+
 import math
 import os
 import threading
@@ -44,6 +45,7 @@ def is_admin() -> bool:
     if os.name == "nt":
         try:
             import ctypes
+
             return bool(ctypes.windll.shell32.IsUserAnAdmin())
         except Exception:
             return False
@@ -55,8 +57,14 @@ def is_admin() -> bool:
 
 
 def _query_wmi_hardware_sensors(wmi_module) -> tuple[float, float, str] | None:
-    """Enumerate LHM/OHM WMI namespaces inside an inner scope so COM proxies release before CoUninitialize."""
-    for namespace, source in (("root\\LibreHardwareMonitor", "wmi_lhm"), ("root\\OpenHardwareMonitor", "wmi_ohm")):
+    (
+        "Enumerate LHM/OHM WMI namespaces inside an inner scope so COM proxies release "
+        "before CoUninitialize."
+    )
+    for namespace, source in (
+        ("root\\LibreHardwareMonitor", "wmi_lhm"),
+        ("root\\OpenHardwareMonitor", "wmi_ohm"),
+    ):
         try:
             sensors = wmi_module.WMI(namespace=namespace).Sensor()
         except Exception:
@@ -85,14 +93,26 @@ def _query_wmi_hardware_sensors(wmi_module) -> tuple[float, float, str] | None:
                     package_temps.append(value)
                 else:
                     other_cpu_temps.append(value)
-            elif sensor_type == "power" and ("CPU PACKAGE" in name or "CPU POWER" in name) and 0.0 < value < 1000.0:
+            elif (
+                sensor_type == "power"
+                and ("CPU PACKAGE" in name or "CPU POWER" in name)
+                and 0.0 < value < 1000.0
+            ):
                 if "PACKAGE" in name:
                     package_powers.append(value)
                 else:
                     other_cpu_powers.append(value)
 
-        temp = round(max(package_temps), 1) if package_temps else (round(max(other_cpu_temps), 1) if other_cpu_temps else 0.0)
-        power = round(max(package_powers), 1) if package_powers else (round(max(other_cpu_powers), 1) if other_cpu_powers else 0.0)
+        temp = (
+            round(max(package_temps), 1)
+            if package_temps
+            else (round(max(other_cpu_temps), 1) if other_cpu_temps else 0.0)
+        )
+        power = (
+            round(max(package_powers), 1)
+            if package_powers
+            else (round(max(other_cpu_powers), 1) if other_cpu_powers else 0.0)
+        )
         if temp > 0.0 or power > 0.0:
             return temp, power, source
 
@@ -115,9 +135,16 @@ def _read_wmi_cpu_sensors() -> dict:
         if last_ts is not None and (now - last_ts) < interval:
             return dict(_wmi_sensor_cache)
 
-        _wmi_sensor_cache = {"timestamp": now, "temperature": 0.0, "power_watts": 0.0, "source": "unavailable"}
+        _wmi_sensor_cache = {
+            "timestamp": now,
+            "temperature": 0.0,
+            "power_watts": 0.0,
+            "source": "unavailable",
+        }
         if os.name != "nt" or (
-            _wmi_available is False and _last_wmi_retry is not None and (now - _last_wmi_retry) < 60.0
+            _wmi_available is False
+            and _last_wmi_retry is not None
+            and (now - _last_wmi_retry) < 60.0
         ):
             return dict(_wmi_sensor_cache)
 
@@ -135,6 +162,7 @@ def _read_wmi_cpu_sensors() -> dict:
         try:
             import pythoncom as _pythoncom
             import wmi
+
             pythoncom = _pythoncom
 
             try:
@@ -169,14 +197,13 @@ def _read_wmi_cpu_sensors() -> dict:
 
 
 def _estimate_cpu_temperature(power_watts: float) -> float:
-    """
-    Calibrated thermal model for Intel Core i7-12700 cooled by a 360mm AIO liquid cooler.
-    
-    Physics Baseline:
-    - T_ambient: 24.0 C typical indoor ambient
-    - Cooler Master MasterLiquid 360 nominal thermal resistance (theta): 0.21 C/W
-    - Dynamic die-to-integrated heat spreader gradient: (watts / 160.0) * 12.0 C
-    """
+    (
+        "\n    Calibrated thermal model for Intel Core i7-12700 cooled by a 360mm AIO "
+        "liquid cooler.\n\n    Physics Baseline:\n    - T_ambient: 24.0 C typical "
+        "indoor ambient\n    - Cooler Master MasterLiquid 360 nominal thermal "
+        "resistance (theta): 0.21 C/W\n    - Dynamic die-to-integrated heat spreader "
+        "gradient: (watts / 160.0) * 12.0 C\n"
+    )
     try:
         watts = float(power_watts or 0.0)
     except (TypeError, ValueError):
@@ -203,7 +230,13 @@ def _get_cpu_temperature(
             if hasattr(psutil, "sensors_temperatures"):
                 temps = psutil.sensors_temperatures()
                 if temps:
-                    recognized = ("coretemp", "k10temp", "cpu_thermal", "cpu-thermal", "soc_thermal")
+                    recognized = (
+                        "coretemp",
+                        "k10temp",
+                        "cpu_thermal",
+                        "cpu-thermal",
+                        "soc_thermal",
+                    )
                     candidates = []
                     for name, entries in temps.items():
                         if name in recognized or "cpu" in name.lower():
@@ -222,7 +255,11 @@ def _get_cpu_temperature(
     # 2. Throttled Windows WMI fallback (shared with power telemetry).
     wmi_data = wmi_values if wmi_values is not None else _read_wmi_cpu_sensors()
     wmi_temp = wmi_data.get("temperature", 0.0)
-    if isinstance(wmi_temp, (int, float)) and math.isfinite(wmi_temp) and wmi_temp > 0.0:
+    if (
+        isinstance(wmi_temp, (int, float))
+        and math.isfinite(wmi_temp)
+        and wmi_temp > 0.0
+    ):
         return float(wmi_temp), wmi_data.get("source", "wmi"), None
 
     # 3. Standard-user calibrated fallback if explicitly requested
@@ -231,27 +268,43 @@ def _get_cpu_temperature(
         return (
             estimated_temp,
             "estimated_thermal_model",
-            "Administrator privileges recommended for direct WMI hardware registers; displaying calibrated 360mm AIO thermal estimate.",
+            (
+                "Administrator privileges recommended for direct WMI hardware "
+                "registers; displaying calibrated 360mm AIO thermal estimate."
+            ),
         )
 
     if os.name == "nt" and not is_admin():
         return (
             0.0,
             "unavailable",
-            "Administrator privileges required to access LibreHardwareMonitor WMI temperature sensors on Windows.",
+            (
+                "Administrator privileges required to access "
+                "LibreHardwareMonitor WMI temperature sensors on Windows."
+            ),
         )
 
-    return 0.0, "unavailable", "No hardware temperature sensors reported by OS drivers or WMI."
+    return (
+        0.0,
+        "unavailable",
+        "No hardware temperature sensors reported by OS drivers or WMI.",
+    )
 
 
-def _get_cpu_power_watts(usage_percent: float, wmi_values: dict | None = None) -> tuple[float, str]:
+def _get_cpu_power_watts(
+    usage_percent: float, wmi_values: dict | None = None
+) -> tuple[float, str]:
     """
     Retrieve CPU package power in Watts via WMI or dynamic utilization TDP curve.
     Returns: (power_watts, power_source)
     """
     wmi_data = wmi_values if wmi_values is not None else _read_wmi_cpu_sensors()
     wmi_power = wmi_data.get("power_watts", 0.0)
-    if isinstance(wmi_power, (int, float)) and math.isfinite(wmi_power) and wmi_power > 0.0:
+    if (
+        isinstance(wmi_power, (int, float))
+        and math.isfinite(wmi_power)
+        and wmi_power > 0.0
+    ):
         return float(wmi_power), f"{wmi_data.get('source', 'wmi')}_power"
 
     # Dynamic TDP curve for Intel Core i7-12700 (15W idle up to ~160W full PL2)
@@ -297,7 +350,10 @@ def get_cpu_info(allow_fallback: bool = True) -> dict:
         temp_source = "estimated_thermal_model"
         is_estimated = True
         hardware_available = False
-        temp_error = "Administrator privileges recommended for direct WMI hardware registers; displaying calibrated 360mm AIO thermal estimate."
+        temp_error = (
+            "Administrator privileges recommended for direct WMI hardware "
+            "registers; displaying calibrated 360mm AIO thermal estimate."
+        )
     else:
         temperature = 0.0
         is_estimated = False
@@ -316,3 +372,4 @@ def get_cpu_info(allow_fallback: bool = True) -> dict:
         "temp_available": hardware_available,
         "available": psutil is not None,
     }
+

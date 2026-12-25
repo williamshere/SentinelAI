@@ -2,6 +2,7 @@
 tests/test_driver_manager.py - Unit tests for Sentinel AI Driver & Firmware Manager.
 Validates driver inventory scanning, subsystem categorization, and PnP update triggers.
 """
+
 from pathlib import Path
 import sys
 import unittest
@@ -11,11 +12,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.driver_manager import DriverManager
+from core.driver_manager import DriverManager  # noqa: E402
 
 
 class TestDriverManager(unittest.TestCase):
-
     def setUp(self):
         self.dm = DriverManager()
 
@@ -32,15 +32,34 @@ class TestDriverManager(unittest.TestCase):
 
     def test_display_driver_is_reported_when_present(self):
         drivers = self.dm.scan_drivers()
-        gpu_drivers = [d for d in drivers if "5070" in d["device_name"] or "Display" in d["category"]]
+        gpu_drivers = [
+            d
+            for d in drivers
+            if "5070" in d["device_name"] or "Display" in d["category"]
+        ]
         for gpu in gpu_drivers:
             self.assertIn("Display", gpu["category"])
 
     def test_format_driver_entries_categorization(self):
         raw_items = [
-            {"DeviceName": "NVIDIA RTX 5070", "DeviceClass": "Display", "DriverVersion": "572.16", "DriverDate": "20260815000000.000000-000"},
-            {"DeviceName": "Intel Wi-Fi 6E", "DeviceClass": "Net", "DriverVersion": "23.40.0.4", "DriverDate": "20260510000000.000000-000"},
-            {"DeviceName": "NVMe Controller", "DeviceClass": "SCSIAdapter", "DriverVersion": "10.0.1", "DriverDate": "20260101000000.000000-000"},
+            {
+                "DeviceName": "NVIDIA RTX 5070",
+                "DeviceClass": "Display",
+                "DriverVersion": "572.16",
+                "DriverDate": "20260815000000.000000-000",
+            },
+            {
+                "DeviceName": "Intel Wi-Fi 6E",
+                "DeviceClass": "Net",
+                "DriverVersion": "23.40.0.4",
+                "DriverDate": "20260510000000.000000-000",
+            },
+            {
+                "DeviceName": "NVMe Controller",
+                "DeviceClass": "SCSIAdapter",
+                "DriverVersion": "10.0.1",
+                "DriverDate": "20260101000000.000000-000",
+            },
         ]
         formatted = self.dm._format_driver_entries(raw_items)
         self.assertEqual(len(formatted), 3)
@@ -54,19 +73,30 @@ class TestDriverManager(unittest.TestCase):
     def test_format_driver_date_variants(self):
         raw_items = [
             {"DeviceName": "A", "DeviceClass": "Display", "DriverDate": "2025-11-04"},
-            {"DeviceName": "B", "DeviceClass": "Net", "DriverDate": "/Date(1786752000000)/"},
-            {"DeviceName": "C", "DeviceClass": "System", "DriverDate": "2024-03-09T12:34:56"},
+            {
+                "DeviceName": "B",
+                "DeviceClass": "Net",
+                "DriverDate": "/Date(1786752000000)/",
+            },
+            {
+                "DeviceName": "C",
+                "DeviceClass": "System",
+                "DriverDate": "2024-03-09T12:34:56",
+            },
             {"DeviceName": "D", "DeviceClass": "MEDIA", "DriverDate": None},
             {"DeviceName": "E", "DeviceClass": "hdc", "DriverDate": "invalid"},
         ]
         formatted = self.dm._format_driver_entries(raw_items)
-        self.assertEqual([d["driver_date"] for d in formatted], [
-            "2025-11-04",
-            "2026-08-15",
-            "2024-03-09",
-            "Unknown",
-            "Unknown",
-        ])
+        self.assertEqual(
+            [d["driver_date"] for d in formatted],
+            [
+                "2025-11-04",
+                "2026-08-15",
+                "2024-03-09",
+                "Unknown",
+                "Unknown",
+            ],
+        )
 
     def test_scan_drivers_mocked_wmi_has_no_truncation(self):
         payload = [
@@ -79,8 +109,12 @@ class TestDriverManager(unittest.TestCase):
             }
             for i in range(50)
         ]
-        with patch("core.driver_manager.os.name", "nt"), \
-             patch.object(self.dm, "_query_wmi_drivers", return_value=payload) as mock_query:
+        with (
+            patch("core.driver_manager.os.name", "nt"),
+            patch.object(
+                self.dm, "_query_wmi_drivers", return_value=payload
+            ) as mock_query,
+        ):
             drivers = self.dm.scan_drivers()
         self.assertEqual(len(drivers), 50)
         self.assertEqual(drivers[-1]["category"], "Display / GPU")
@@ -106,6 +140,7 @@ class TestDriverManager(unittest.TestCase):
                             Driver("GPU", "Display"),
                             Driver("Ignored", "Mouse"),
                         ]
+
                 return Cim()
 
         class PythoncomModule:
@@ -132,12 +167,20 @@ class TestDriverManager(unittest.TestCase):
     def test_launch_device_manager_uses_startfile_and_handles_failure(self):
         with patch("core.driver_manager.os.name", "posix"):
             self.assertFalse(self.dm.launch_device_manager())
-        with patch("core.driver_manager.os.name", "nt"), \
-             patch("core.driver_manager.os.startfile", create=True) as mock_startfile:
+        with (
+            patch("core.driver_manager.os.name", "nt"),
+            patch("core.driver_manager.os.startfile", create=True) as mock_startfile,
+        ):
             self.assertTrue(self.dm.launch_device_manager())
             mock_startfile.assert_called_once_with("devmgmt.msc")
-        with patch("core.driver_manager.os.name", "nt"), \
-             patch("core.driver_manager.os.startfile", side_effect=OSError("missing"), create=True):
+        with (
+            patch("core.driver_manager.os.name", "nt"),
+            patch(
+                "core.driver_manager.os.startfile",
+                side_effect=OSError("missing"),
+                create=True,
+            ),
+        ):
             self.assertFalse(self.dm.launch_device_manager())
 
     def test_scan_hardware_changes(self):

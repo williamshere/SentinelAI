@@ -3,6 +3,7 @@ verify_project.py - Sentinel AI Project Integrity & Environment Diagnostics.
 Verifies directory tree integrity, missing core modules, virtual environment pathing,
 hardware sensor dependencies, and Google Drive sync lock issues.
 """
+
 from __future__ import annotations
 
 import os
@@ -82,12 +83,14 @@ REQUIRED_MODULES = [
 ]
 
 if os.name == "nt":
-    REQUIRED_MODULES.extend([
-        ("wmi", "wmi", "Windows Hardware WMI sensor queries"),
-        ("win32api", "pywin32", "Windows Win32 native APIs"),
-        ("win32com", "pywin32", "Windows COM automation"),
-        ("pythoncom", "pywin32", "COM threading apartments"),
-    ])
+    REQUIRED_MODULES.extend(
+        [
+            ("wmi", "wmi", "Windows Hardware WMI sensor queries"),
+            ("win32api", "pywin32", "Windows Win32 native APIs"),
+            ("win32com", "pywin32", "Windows COM automation"),
+            ("pythoncom", "pywin32", "COM threading apartments"),
+        ]
+    )
 
 OPTIONAL_BUILD_MODULES = [
     ("PyInstaller", "pyinstaller", "Standalone Windows .exe builder"),
@@ -120,16 +123,32 @@ def check_environment():
     cwd_path = Path.cwd()
     if is_venv and prefix_path.name in ("pyside6_env", ".venv"):
         if not prefix_path.exists():
-            print(f" [CRITICAL] Virtual environment path is broken or moved: {prefix_path}")
+            print(
+                f" [CRITICAL] Virtual environment path "
+                f"is broken or moved: {prefix_path}"
+            )
         else:
             print(" [OK] Virtual environment path exists locally.")
 
     # Check for Google Drive syncing path locks
     cwd_str = str(cwd_path).lower()
     if "my drive" in cwd_str or "google drive" in cwd_str:
-        print("\n [!] NOTICE: Project is inside a Google Drive synced directory ('My Drive').")
-        print("     Google Drive for Desktop actively locks temporary build files (like build\\sentinel\\localpycs).")
-        print("     Recommendation: Pause Google Drive sync or add 'build' & 'dist' to ignore list during PyInstaller builds.")
+        print(
+            "\n [!] NOTICE: Project is inside a Google "
+            "Drive synced directory ('My Drive')."
+        )
+        print(
+            (
+                "     Google Drive for Desktop actively locks temporary "
+                "build files (like build\\sentinel\\localpycs)."
+            )
+        )
+        print(
+            (
+                "     Recommendation: Pause Google Drive sync or add "
+                "'build' & 'dist' to ignore list during PyInstaller builds."
+            )
+        )
 
 
 def check_files():
@@ -166,7 +185,10 @@ def check_dependencies():
             __import__(import_name)
             print(f" [INSTALLED] {import_name:<14} ({description})")
         except ImportError:
-            print(f" [MISSING]   {import_name:<14} -> Needs: pip install {pip_name} ({description})")
+            print(
+                f" [MISSING]   {import_name:<14} -> Needs: "
+                f"pip install {pip_name} ({description})"
+            )
             if pip_name not in missing_pkgs:
                 missing_pkgs.append(pip_name)
 
@@ -175,7 +197,12 @@ def check_dependencies():
             __import__(import_name)
             print(f" [INSTALLED] {import_name:<14} ({description}, build-only)")
         except ImportError:
-            print(f" [OPTIONAL]  {import_name:<14} -> Optional build tool: pip install {pip_name} ({description})")
+            print(
+                (
+                    f" [OPTIONAL]  {import_name:<14} -> Optional build "
+                    f"tool: pip install {pip_name} ({description})"
+                )
+            )
 
     return missing_pkgs
 
@@ -192,12 +219,20 @@ def main():
     print_banner("4. Summary & Actionable Recommendations")
 
     if not files_ok:
-        print(f"\n [!] CRITICAL: Found {len(missing_files)} missing or corrupted file(s):")
+        print(
+            f"\n [!] CRITICAL: Found {len(missing_files)} missing or corrupted file(s):"
+        )
         for f in missing_files:
             print(f"     - {f}")
-        print("\n -> FIX: Pull or download these files from your Google Drive project repository.")
+        print(
+            "\n -> FIX: Pull or download these files "
+            "from your Google Drive project repository."
+        )
     else:
-        print("\n [SUCCESS] All core project files and directory trees are present and intact!")
+        print(
+            "\n [SUCCESS] All core project files and "
+            "directory trees are present and intact!"
+        )
 
     if missing_pkgs:
         print(f"\n [!] Missing Python packages detected: {', '.join(missing_pkgs)}")
@@ -207,7 +242,9 @@ def main():
         print(" [SUCCESS] All Python dependencies and sensor bindings are installed!")
 
     if files_ok and not missing_pkgs:
-        print("\n [READY] Your environment is verified. You can launch Sentinel AI using:")
+        print(
+            "\n [READY] Your environment is verified. You can launch Sentinel AI using:"
+        )
         print("     python app.py")
         return 0
 

@@ -9,6 +9,7 @@ Two complementary anti-spam layers:
      `debounce_seconds` is suppressed (the state still updates; only the
      notification is held back).
 """
+
 import math
 import time
 from collections.abc import Callable
@@ -38,7 +39,9 @@ class AlertManager:
         self._states: dict[str, AlertState] = {}
         self._last_fired: dict[tuple[str, AlertState], float] = {}
 
-    def set_notification_callback(self, callback: Callable[[str, str, AlertState], None] | None):
+    def set_notification_callback(
+        self, callback: Callable[[str, str, AlertState], None] | None
+    ):
         self.notification_callback = callback
 
     def set_game_mode(self, enabled: bool):

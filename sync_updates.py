@@ -1,4 +1,5 @@
 """Verify the project and optionally test, build, or launch SentinelAI."""
+
 from __future__ import annotations
 
 import argparse
@@ -24,7 +25,9 @@ REQUIRED_FILES = (
 
 
 def find_python() -> Path:
-    suffix = Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
+    suffix = (
+        Path("Scripts") / "python.exe" if os.name == "nt" else Path("bin") / "python"
+    )
     for name in (".venv313", ".venv", "pyside6_env"):
         candidate = PROJECT_ROOT / name / suffix
         if candidate.is_file():

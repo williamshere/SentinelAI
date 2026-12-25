@@ -3,6 +3,7 @@ sensors/network.py - Network throughput and byte-counter telemetry.
 Note: `upload_speed_bps` and `download_speed_bps` report bytes per second
 (kept for backwards compatibility alongside explicit `*_bytes_per_sec` aliases).
 """
+
 import threading
 import time
 
@@ -29,7 +30,10 @@ def _unavailable_network_info() -> dict:
 
 
 def get_network_info() -> dict:
-    """Return cumulative byte counters and monotonic-delta upload/download speeds in bytes/sec."""
+    (
+        "Return cumulative byte counters and monotonic-delta upload/download speeds in "
+        "bytes/sec."
+    )
     global _last_net_io, _last_net_time
 
     with _net_lock:
@@ -58,7 +62,9 @@ def get_network_info() -> dict:
             dt = now - _last_net_time
             if dt > 0:
                 up_speed = max(0.0, (net_io.bytes_sent - _last_net_io.bytes_sent) / dt)
-                down_speed = max(0.0, (net_io.bytes_recv - _last_net_io.bytes_recv) / dt)
+                down_speed = max(
+                    0.0, (net_io.bytes_recv - _last_net_io.bytes_recv) / dt
+                )
             else:
                 up_speed = 0.0
                 down_speed = 0.0
@@ -77,3 +83,4 @@ def get_network_info() -> dict:
             }
         except Exception:
             return _unavailable_network_info()
+

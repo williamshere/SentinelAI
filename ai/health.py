@@ -2,6 +2,7 @@
 ai/health.py - Weighted PC Health Score formula implementation.
 Formula: 40% Thermal + 30% Memory/Storage + 30% Hardware Headroom.
 """
+
 from .llm import optional_float, safe_float
 
 
@@ -101,7 +102,9 @@ def calculate_health_score(metrics: dict) -> dict:
 
     # 3. Hardware Headroom Sub-Score (30% Weight)
     cpu_usage_opt = optional_float(cpu.get("usage"))
-    cpu_usage = max(0.0, min(100.0, cpu_usage_opt)) if cpu_usage_opt is not None else 0.0
+    cpu_usage = (
+        max(0.0, min(100.0, cpu_usage_opt)) if cpu_usage_opt is not None else 0.0
+    )
     cpu_headroom = max(0.0, 100.0 - cpu_usage) if cpu_usage_opt is not None else None
 
     vram_total = safe_float(gpu.get("vram_total"))
@@ -114,11 +117,13 @@ def calculate_health_score(metrics: dict) -> dict:
     headroom_score = _weighted_combine([(0.50, cpu_headroom), (0.50, vram_headroom)])
 
     # Composite Weighted Health Score (re-normalized across available sub-scores)
-    raw_total = _weighted_combine([
-        (0.40, thermal_score),
-        (0.30, memory_storage_score),
-        (0.30, headroom_score),
-    ])
+    raw_total = _weighted_combine(
+        [
+            (0.40, thermal_score),
+            (0.30, memory_storage_score),
+            (0.30, headroom_score),
+        ]
+    )
     if raw_total is None:
         raw_total = 0.0
     total_score = int(round(max(0.0, min(100.0, raw_total))))
@@ -141,10 +146,16 @@ def calculate_health_score(metrics: dict) -> dict:
         "total_score": total_score,
         "status": status,
         "color": color,
-        "thermal_complete": bool(cpu_temp > 0 and (not gpu.get("available") or gpu_temp > 0)),
+        "thermal_complete": bool(
+            cpu_temp > 0 and (not gpu.get("available") or gpu_temp > 0)
+        ),
         "thermal_score": round(thermal_score, 1) if thermal_score is not None else None,
-        "memory_storage_score": round(memory_storage_score, 1) if memory_storage_score is not None else None,
-        "headroom_score": round(headroom_score, 1) if headroom_score is not None else None,
+        "memory_storage_score": round(memory_storage_score, 1)
+        if memory_storage_score is not None
+        else None,
+        "headroom_score": round(headroom_score, 1)
+        if headroom_score is not None
+        else None,
         "breakdown": {
             "cpu_temp": cpu_temp,
             "gpu_temp": gpu_temp,

@@ -1,4 +1,5 @@
 """Validated, atomic local preferences; config.py supplies the defaults."""
+
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,15 @@ def validate(data):
     if not isinstance(data, dict):
         raise ValueError("Settings data must be a mapping")
     result = dict(DEFAULTS, thresholds=dict(DEFAULTS["thresholds"]))
-    ranges = {"refresh_ms": (1000, 10000), "snapshot_ms": (10000, 300000),
-              "stress_seconds": (5, 300), "stress_workers": (1, min(32, os.cpu_count() or 1)),
-              "stress_load": (10, 100), "cpu_limit": (50, 95), "gpu_limit": (50, 90)}
+    ranges = {
+        "refresh_ms": (1000, 10000),
+        "snapshot_ms": (10000, 300000),
+        "stress_seconds": (5, 300),
+        "stress_workers": (1, min(32, os.cpu_count() or 1)),
+        "stress_load": (10, 100),
+        "cpu_limit": (50, 95),
+        "gpu_limit": (50, 90),
+    }
     for key, (lo, hi) in ranges.items():
         value = data.get(key, result[key])
         if type(value) is not int or not lo <= value <= hi:
@@ -37,11 +44,16 @@ def validate(data):
     for key, value in thresholds.items():
         if key not in THRESHOLDS:
             continue
-        if type(value) not in (int, float) or not 1 <= value <= (1e12 if key == "network_high" else 100):
+        if type(value) not in (int, float) or not 1 <= value <= (
+            1e12 if key == "network_high" else 100
+        ):
             raise ValueError(f"Invalid threshold: {key}")
         result["thresholds"][key] = float(value)
     for prefix in ("cpu", "cpu_temp", "ram", "disk", "gpu_temp"):
-        if result["thresholds"][prefix + "_high"] >= result["thresholds"][prefix + "_critical"]:
+        if (
+            result["thresholds"][prefix + "_high"]
+            >= result["thresholds"][prefix + "_critical"]
+        ):
             raise ValueError(f"{prefix}: warning must be below critical")
     return result
 
