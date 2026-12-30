@@ -103,7 +103,7 @@ Local-first by design: SQLite database, logs, and config all live next to the ap
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+Copyright (c) 2026 Erik Williams. All rights reserved. Proprietary — see [LICENSE](LICENSE) for details.
 
 ## Code signing policy
 
